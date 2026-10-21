@@ -508,6 +508,10 @@ export default function App() {
         {(['route', 'outbox'] as const).map((name) => (
           <Pressable
             key={name}
+            // testID rather than matching visible text: a flow that keys on a
+            // label breaks whenever the label is reworded, and then the E2E
+            // suite is reporting on copy rather than behaviour.
+            testID={`tab-${name}`}
             onPress={() => setTab(name)}
             style={[styles.tab, tab === name && styles.tabOn]}
           >
@@ -556,7 +560,11 @@ export default function App() {
 
         <View style={styles.line}>
           <Text style={styles.dim}>simulate offline</Text>
-          <Switch value={simulateOffline} onValueChange={setSimulateOffline} />
+          <Switch
+            testID="switch-simulate-offline"
+            value={simulateOffline}
+            onValueChange={setSimulateOffline}
+          />
         </View>
 
         {pollError ? (
@@ -711,10 +719,28 @@ function describeStops(raw: string | null): string {
   }
 }
 
+/**
+ * A stable automation handle derived from a visible label.
+ *
+ * Maestro can match on visible text, but then the E2E suite is asserting on
+ * copy: rewording "Record 250" breaks a flow that has nothing to do with
+ * wording. Deriving the id here means every Stat and Button gets a handle
+ * without changing any call site, and renaming a label is a deliberate act
+ * that shows up as a flow change.
+ */
+function handle(prefix: string, label: string): string {
+  return `${prefix}-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+}
+
 function Stat({ label, value, tone }: { label: string; value: number; tone?: 'bad' }) {
   return (
     <View style={styles.stat}>
-      <Text style={[styles.statValue, tone === 'bad' ? styles.bad : null]}>{value}</Text>
+      <Text
+        testID={handle('stat', label)}
+        style={[styles.statValue, tone === 'bad' ? styles.bad : null]}
+      >
+        {value}
+      </Text>
       <Text style={styles.dim}>{label}</Text>
     </View>
   );
@@ -733,6 +759,7 @@ function Button({
 }) {
   return (
     <Pressable
+      testID={handle('btn', label)}
       onPress={onPress}
       disabled={disabled}
       style={({ pressed }) => [

@@ -271,7 +271,13 @@ export function RouteScreen({ onLog }: RouteScreenProps) {
 
   return (
     <View style={styles.screen}>
-      <View style={styles.mapWrap}>
+      {/* The testID sits on the wrapper, not on GoogleMaps.View, which does not
+          accept one. Wrapping the map in an extra node to carry an id would
+          risk the layout, and this map has already produced one black-screen
+          regression from exactly that kind of change. Asserting the wrapper is
+          enough: Maestro cannot see inside a Compose view anyway, and if
+          expo-maps failed to link, the screen would not render at all. */}
+      <View testID="route-map" style={styles.mapWrap}>
         {/* Deliberately NOT keyed on the camera.
             `cameraPosition` is an initial value rather than a controlled prop,
             so an earlier version keyed the element on the camera to force a
@@ -306,6 +312,7 @@ export function RouteScreen({ onLog }: RouteScreenProps) {
           return (
             <Pressable
               key={w.label}
+              testID={`window-${w.hours}h`}
               onPress={() => setSelection({ kind: 'recent', hours: w.hours })}
               style={[styles.window, on && styles.windowOn]}
             >
@@ -321,6 +328,7 @@ export function RouteScreen({ onLog }: RouteScreenProps) {
           return (
             <Pressable
               key={d.day}
+              testID={`day-${d.day}`}
               onPress={() => setSelection({ kind: 'day', day: d })}
               style={[styles.window, on && styles.windowOn]}
             >
@@ -342,6 +350,7 @@ export function RouteScreen({ onLog }: RouteScreenProps) {
         <View style={styles.line}>
           <Text style={[styles.dim, styles.lineLabel]}>network</Text>
           <Text
+            testID="route-network"
             style={[network === 'online' ? styles.good : styles.warnInline, styles.lineValue]}
           >
             {network === 'online' ? 'online' : 'offline'}
@@ -350,7 +359,9 @@ export function RouteScreen({ onLog }: RouteScreenProps) {
 
         <View style={styles.line}>
           <Text style={[styles.dim, styles.lineLabel]}>data</Text>
-          <Text style={[styles.mono, styles.lineValue]}>{route?.sourceLine ?? '—'}</Text>
+          <Text testID="route-data" style={[styles.mono, styles.lineValue]}>
+            {route?.sourceLine ?? '—'}
+          </Text>
         </View>
 
         {error ? <Text style={styles.error}>{error}</Text> : null}
@@ -370,14 +381,16 @@ export function RouteScreen({ onLog }: RouteScreenProps) {
             ) : null}
             <View style={styles.line}>
               <Text style={styles.dim}>positions</Text>
-              <Text style={styles.mono}>
+              <Text testID="route-positions" style={styles.mono}>
                 {route.positions.length}
                 {path.length !== route.positions.length ? ` (${path.length} drawn)` : ''}
               </Text>
             </View>
             <View style={styles.line}>
               <Text style={styles.dim}>stops</Text>
-              <Text style={styles.mono}>{route.stops.length}</Text>
+              <Text testID="route-stops" style={styles.mono}>
+                {route.stops.length}
+              </Text>
             </View>
 
             {/* A truncated route looks exactly like a short one once drawn, so

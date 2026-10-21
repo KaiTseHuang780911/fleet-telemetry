@@ -36,7 +36,9 @@
     "test": "jest",
     "test:watch": "jest --watch",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint . --max-warnings 0"
+    "lint": "eslint . --max-warnings 0",
+    "e2e": "maestro test .maestro",
+    "e2e:syntax": "maestro check-syntax .maestro"
   },
   "private": true
 }

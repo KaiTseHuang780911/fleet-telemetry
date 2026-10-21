@@ -1,0 +1,42 @@
+# Does the app start, and does each tab render?
+#
+# The least interesting flow and the one most worth having: every platform
+# defect this project has hit — a patched module that never compiled, a
+# persisted job crashing on boot, cleartext blocked in a release build — showed
+# up as an app that failed at or just after launch. Unit tests cannot see that
+# because they never load the native module graph.
+appId: com.kaitsehuang.fleettelemetry
+---
+- launchApp:
+    # A cold start, not a resume. The crash-on-reopen defect was only visible
+    # from a genuinely fresh process.
+    clearState: false
+    stopApp: true
+
+- assertVisible:
+    id: "tab-outbox"
+- assertVisible:
+    id: "tab-route"
+
+# The outbox tab is the default, and its counters come from SQLite. If the
+# schema migration failed, this is where it surfaces.
+- assertVisible:
+    id: "stat-queued"
+
+- tapOn:
+    id: "tab-route"
+
+# The map is a native Compose view. It rendering at all proves expo-maps is
+# linked; it is deliberately NOT a check that tiles drew, because a rejected
+# API key leaves the frame intact and silently omits the tiles.
+- assertVisible:
+    id: "route-map"
+- assertVisible:
+    id: "route-network"
+- assertVisible:
+    id: "route-data"
+
+- tapOn:
+    id: "tab-outbox"
+- assertVisible:
+    id: "stat-queued"

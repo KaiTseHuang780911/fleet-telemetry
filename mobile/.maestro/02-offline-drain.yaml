@@ -1,0 +1,92 @@
+# The offline outbox, end to end, against the real SQLite database and the real
+# API — the one guarantee ADR-005 makes and the one thing unit tests cannot
+# prove. The suite has 183 of those and they all pass against a fake store;
+# this flow is the only check that the durable queue works on a device.
+#
+# NOTE: `clearState` is deliberately absent. On Android it runs `pm clear`,
+# which deletes the SQLite database and with it the device id — and a fresh
+# device id auto-registers a SECOND vehicle and orphans the existing history.
+# The in-app Clear button empties the queue and quarantine while leaving the
+# device identity alone, which is what a repeatable flow actually needs.
+appId: com.kaitsehuang.fleettelemetry
+---
+- launchApp:
+    stopApp: true
+
+- tapOn:
+    id: "tab-outbox"
+
+# A known starting point. Without this the flow passes or fails depending on
+# what the last drive left behind.
+- tapOn:
+    id: "btn-clear"
+- assertVisible:
+    id: "stat-queued"
+    text: "0"
+
+# Fail every upload, so the readings have nowhere to go but the database.
+- tapOn:
+    id: "switch-simulate-offline"
+
+- tapOn:
+    id: "btn-record-250"
+
+# 250 rather than 1: the drain batches at 100 rows, so this is the smallest
+# count that exercises more than one batch.
+- extendedWaitUntil:
+    visible:
+      id: "stat-queued"
+      text: "250"
+    timeout: 20000
+
+# Draining while the transport is failing must not lose anything. This is the
+# assertion that matters — the 20,913-rejected-duplicates incident was this
+# path holding under a server that answered 500 for hours.
+- tapOn:
+    id: "btn-drain"
+- extendedWaitUntil:
+    visible:
+      id: "stat-queued"
+      text: "250"
+    timeout: 15000
+
+# Survive a process death with the queue full. The force-stop is the part that
+# distinguishes a durable outbox from an in-memory array, and it was proven by
+# hand on the device once; this makes it a check that runs every time.
+- stopApp
+- launchApp:
+    stopApp: false
+- tapOn:
+    id: "tab-outbox"
+- extendedWaitUntil:
+    visible:
+      id: "stat-queued"
+      text: "250"
+    timeout: 20000
+
+# Now let them through.
+- tapOn:
+    id: "switch-simulate-offline"
+- tapOn:
+    id: "btn-drain"
+
+# Three batches against a real API over LAN. Generous timeout: this asserts the
+# queue drains, not how fast the network is.
+- extendedWaitUntil:
+    visible:
+      id: "stat-queued"
+      text: "0"
+    timeout: 60000
+
+# Nothing was quarantined on the way. A drain that empties the queue by moving
+# everything to outbox_dead is also a queue that reads zero, and that is the
+# failure this distinguishes from success.
+- assertVisible:
+    id: "stat-quarantined"
+    text: "0"
+
+# The failure counter resets on a successful batch, so a non-zero value here
+# means the last batch did not land even though the queue drained.
+- assertVisible:
+    id: "stat-failures"
+    text: "0"
