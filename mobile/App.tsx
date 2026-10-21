@@ -673,7 +673,7 @@ export default function App() {
         {lastDrain ? (
           <View style={styles.card}>
             <Text style={styles.cardTitle}>last drain</Text>
-            <Text style={styles.mono}>
+            <Text testID="drain-summary" style={styles.mono}>
               sent {lastDrain.sent} · accepted {lastDrain.accepted} · rejected {lastDrain.rejected}
               {'\n'}quarantined {lastDrain.quarantined} · dropped {lastDrain.dropped} · remaining{' '}
               {lastDrain.remaining}

@@ -18,14 +18,10 @@ appId: com.kaitsehuang.fleettelemetry
 - assertVisible:
     id: "tab-route"
 
-# The outbox tab is the default, and its counters come from SQLite. If the
-# schema migration failed, this is where it surfaces.
-- assertVisible:
-    id: "stat-queued"
-
-- tapOn:
-    id: "tab-route"
-
+# Route is the default tab (App.tsx seeds `tab` to 'route'), so this renders
+# without a tap. Asserting it first is not cosmetic: it means a failure here is
+# about the screen, not about whether the tap landed.
+#
 # The map is a native Compose view. It rendering at all proves expo-maps is
 # linked; it is deliberately NOT a check that tiles drew, because a rejected
 # API key leaves the frame intact and silently omits the tiles.
@@ -36,7 +32,20 @@ appId: com.kaitsehuang.fleettelemetry
 - assertVisible:
     id: "route-data"
 
+# The outbox counters come from SQLite. If the schema migration failed, or the
+# database could not be opened at all, this is where it surfaces — the screen
+# renders but the numbers never appear.
 - tapOn:
     id: "tab-outbox"
 - assertVisible:
     id: "stat-queued"
+- assertVisible:
+    id: "stat-quarantined"
+
+# Back to route, because returning to a screen is a different code path from
+# first rendering it, and the black-map regression only showed up on the second
+# visit.
+- tapOn:
+    id: "tab-route"
+- assertVisible:
+    id: "route-map"

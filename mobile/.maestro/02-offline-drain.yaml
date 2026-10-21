@@ -3,11 +3,22 @@
 # prove. The suite has 183 of those and they all pass against a fake store;
 # this flow is the only check that the durable queue works on a device.
 #
-# NOTE: `clearState` is deliberately absent. On Android it runs `pm clear`,
-# which deletes the SQLite database and with it the device id — and a fresh
-# device id auto-registers a SECOND vehicle and orphans the existing history.
-# The in-app Clear button empties the queue and quarantine while leaving the
-# device identity alone, which is what a repeatable flow actually needs.
+# NOTE: this flow destroys nothing. Two traps it deliberately avoids:
+#
+# `clearState` on Android runs `pm clear`, which deletes the SQLite database
+# and with it the device id — and a fresh device id auto-registers a SECOND
+# vehicle and orphans all existing history.
+#
+# The in-app Clear button is almost as bad. The first version of this flow
+# tapped it to get a known starting point, and when it was first run the phone
+# held 309 unsent readings from real driving; Clear would have discarded every
+# one. A test that throws away production data to make itself repeatable is
+# not a test worth having.
+#
+# So the known starting point is reached by *draining* instead. That is
+# non-destructive — the readings go where they were always going — and it has
+# the side effect of proving the drain works before the interesting part
+# starts.
 appId: com.kaitsehuang.fleettelemetry
 ---
 - launchApp:
@@ -16,20 +27,39 @@ appId: com.kaitsehuang.fleettelemetry
 - tapOn:
     id: "tab-outbox"
 
-# A known starting point. Without this the flow passes or fails depending on
-# what the last drive left behind.
+# Empty the queue by uploading it, whatever the last drive left behind. The
+# timeout is generous because this may be hundreds of real readings in batches
+# of 100 over LAN, and it is the precondition rather than the assertion.
+- scrollUntilVisible:
+    element:
+      id: "btn-drain"
+    direction: DOWN
 - tapOn:
-    id: "btn-clear"
-- assertVisible:
-    id: "stat-queued"
-    text: "0"
+    id: "btn-drain"
+- scrollUntilVisible:
+    element:
+      id: "stat-queued"
+    direction: UP
+- extendedWaitUntil:
+    visible:
+      id: "stat-queued"
+      text: "0"
+    timeout: 120000
 
 # Fail every upload, so the readings have nowhere to go but the database.
 - tapOn:
     id: "switch-simulate-offline"
 
+- scrollUntilVisible:
+    element:
+      id: "btn-record-250"
+    direction: DOWN
 - tapOn:
     id: "btn-record-250"
+- scrollUntilVisible:
+    element:
+      id: "stat-queued"
+    direction: UP
 
 # 250 rather than 1: the drain batches at 100 rows, so this is the smallest
 # count that exercises more than one batch.
@@ -42,8 +72,16 @@ appId: com.kaitsehuang.fleettelemetry
 # Draining while the transport is failing must not lose anything. This is the
 # assertion that matters — the 20,913-rejected-duplicates incident was this
 # path holding under a server that answered 500 for hours.
+- scrollUntilVisible:
+    element:
+      id: "btn-drain"
+    direction: DOWN
 - tapOn:
     id: "btn-drain"
+- scrollUntilVisible:
+    element:
+      id: "stat-queued"
+    direction: UP
 - extendedWaitUntil:
     visible:
       id: "stat-queued"
@@ -58,25 +96,56 @@ appId: com.kaitsehuang.fleettelemetry
     stopApp: false
 - tapOn:
     id: "tab-outbox"
-- extendedWaitUntil:
-    visible:
-      id: "stat-queued"
-      text: "250"
-    timeout: 20000
 
-# Now let them through.
-- tapOn:
-    id: "switch-simulate-offline"
-- tapOn:
-    id: "btn-drain"
-
-# Three batches against a real API over LAN. Generous timeout: this asserts the
+# No tap is needed here, and that is the point. `simulateOffline` is component
+# state seeded to false, so the relaunched process comes back online, and three
+# separate triggers fire a drain on their own: one when the engine becomes
+# ready, one on the NetInfo reconnect, one on the periodic timer.
+#
+# An earlier version of this flow asserted the queue still read 250 right after
+# the relaunch. That failed, and the app was right: the readings had already
+# delivered. Asserting a queue stays full is asserting the drain does not work.
+#
+# Generous timeout: three batches against a real API over LAN. This asserts the
 # queue drains, not how fast the network is.
 - extendedWaitUntil:
     visible:
       id: "stat-queued"
       text: "0"
-    timeout: 60000
+    timeout: 120000
+
+# A queue reading 0 after a kill is ambiguous on its own, because rows that
+# were *lost* also leave it at 0. This card removes one of the two readings:
+# nothing was rejected and nothing remains.
+#
+# It does NOT say "sent 250", and that is a property of the card rather than a
+# problem with the drain. It reports the *last batch* — 250 drains as 100, 100,
+# 50, so it reads "sent 50 · remaining 0". The label is "last drain", so this is
+# arguably correct, but it reads like a total and is worth knowing before you
+# trust it in a diagnosis.
+#
+# `(?s)` makes `.` match the newline: the card is one Text node holding two
+# lines, so a pattern spanning both needs it.
+- scrollUntilVisible:
+    element:
+      id: "drain-summary"
+    direction: DOWN
+- assertVisible:
+    id: "drain-summary"
+    text: "(?s).*rejected 0.*quarantined 0.*remaining 0.*"
+
+# The end-to-end proof that all 250 survived the kill is server-side and cannot
+# be made from inside the app: a count of rows for this vehicle over the run
+# window. Verified by hand at 2026-10-21 15:43 — exactly 250 rows arrived,
+# stamped 15:43:51.993 to 15:43:52.040, after the force-stop.
+
+# Back to the top, because the counters live above the fold and the step above
+# scrolled down to the card. Maestro only matches what is on screen, so an
+# assertion left after a scroll fails on position rather than on state.
+- scrollUntilVisible:
+    element:
+      id: "stat-quarantined"
+    direction: UP
 
 # Nothing was quarantined on the way. A drain that empties the queue by moving
 # everything to outbox_dead is also a queue that reads zero, and that is the

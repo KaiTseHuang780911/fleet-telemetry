@@ -110,7 +110,7 @@ Phase 1 is complete (schema, ingestion with shed-load backpressure, derivation,
 reconciliation; CI green on Linux with the race detector and a real SIGTERM test).
 
 The mobile app is at `/mobile`: Expo SDK 57, RN 0.86, TypeScript strict plus
-`noUncheckedIndexedAccess`. **183 unit tests across 12 files.** Slice 1 is the durable
+`noUncheckedIndexedAccess`. **228 unit tests across 15 files.** Slice 1 is the durable
 offline outbox, 2 is background location through a foreground service, 2c is on-device
 arrival detection, 2e is the route map.
 
@@ -237,10 +237,11 @@ bytecode, process start time, signing certificate.
   stop the refetching, at the cost of a table that grows with everything ever viewed and
   needs a different pruning rule than "7 days of capture". Revisit when the refetching or
   the offline gap actually gets in the way.
-- The route screen picks `vehicles[0]` with no selector and no indication others exist. With
-  more than one vehicle it silently shows an arbitrary one and looks empty for the rest.
-  This already bit once, when a wiped device id registered a second vehicle and the screen
-  kept displaying the old one's empty window.
+- The route screen has no vehicle **selector**. It now picks deliberately rather than
+  arbitrarily — `pickActiveVehicle()` takes the most recently reporting vehicle, and a
+  "1 of N" line appears whenever more than one exists — so it no longer shows an arbitrary
+  vehicle silently, which is how a wiped device id once left the screen displaying the old
+  vehicle's empty window. What remains is that you cannot choose a *different* one.
 - Quarantined rows accumulate in `outbox_dead` and nothing drains or reports them.
 - The outbox size cap (50,000) has never been reached, so the drop path is the
   least-exercised branch in the queue.

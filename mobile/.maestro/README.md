@@ -50,13 +50,22 @@ three minutes rebuilding an APK.
 - **`adb devices` must list exactly one device.** With both an emulator and a
   phone attached, pass `--device`.
 
-## Why there is no `clearState`
+## Why the flows destroy nothing
 
 `clearState: true` runs `pm clear`, which deletes the app's SQLite database and
 with it the stored device id. A fresh device id **auto-registers a second
-vehicle** and orphans all existing history — the same trap documented in
-CLAUDE.md for changing the signing key. `02` uses the in-app Clear button
-instead, which empties the queue and quarantine and leaves the identity alone.
+vehicle** and orphans all existing history — the same trap CLAUDE.md documents
+for changing the signing key.
+
+The in-app Clear button is a quieter version of the same mistake. `02`
+originally tapped it to get a repeatable starting point; on its first real run
+the phone was holding **309 unsent readings from actual driving**, and Clear
+would have discarded all of them. It now reaches the same starting point by
+draining, which is non-destructive and proves the drain works before the
+interesting part begins.
+
+Neither flow has a step that can lose data. Keep it that way: if a future flow
+needs an empty queue, drain it, do not clear it.
 
 ## Why the flows match on `testID` and not visible text
 
