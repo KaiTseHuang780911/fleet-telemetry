@@ -36,6 +36,7 @@ import {
 } from '../api/read';
 import { cameraFor, thin } from '../route/geometry';
 import { describeSource, mergePositions, type NetworkStatus } from '../route/merge';
+import { reconcileSelection, scrollTargetFor } from '../route/selection';
 import { pickActiveVehicle } from '../route/vehicle';
 import { SqliteOutbox } from '../queue/sqlite';
 
@@ -99,6 +100,21 @@ export function RouteScreen({ onLog }: RouteScreenProps) {
   // Held so the camera can be moved without remounting the map. See the effect
   // below for why that matters.
   const mapRef = useRef<GoogleMaps.MapView>(null);
+
+  // Which stop is selected, shared by the map and the list so the two cannot
+  // disagree. Stored raw and reconciled during render: switching day or window
+  // replaces the stop set, and a held id from the old one must stop
+  // highlighting immediately rather than one repaint later.
+  const [rawSelection, setRawSelection] = useState<string | null>(null);
+
+  const panelRef = useRef<ScrollView>(null);
+  // Where each stop row sits in the scroll content, filled in by onLayout.
+  const rowLayoutsRef = useRef(new Map<string, { top: number; height: number }>());
+  // Scroll offset and viewport height. Refs rather than state because these
+  // are only ever read inside an event handler, never rendered — as state they
+  // would re-render the screen on every scroll frame for no visible benefit.
+  const scrollYRef = useRef(0);
+  const viewportHeightRef = useRef(0);
 
   // Real connectivity, so an offline device stops asking a server it cannot
   // reach. Retrying into a dead network costs radio and returns the same
@@ -242,6 +258,38 @@ export function RouteScreen({ onLog }: RouteScreenProps) {
     });
   }, [camera.latitude, camera.longitude, camera.zoom]);
 
+  /**
+   * Scroll the list to a row, but only if it is not already on screen.
+   *
+   * The panel is 260px tall, so with more than a few stops the row for a
+   * tapped marker is often out of sight and a highlight alone would look like
+   * nothing happened. Scrolling when it *is* visible would be worse, though —
+   * it moves the list out from under the reader for no reason.
+   */
+  const revealRow = useCallback((stopId: string) => {
+    const layout = rowLayoutsRef.current.get(stopId);
+    if (!layout) return;
+
+    const target = scrollTargetFor({
+      rowTop: layout.top,
+      rowHeight: layout.height,
+      scrollY: scrollYRef.current,
+      viewportHeight: viewportHeightRef.current,
+    });
+
+    if (target !== null) panelRef.current?.scrollTo({ y: target, animated: true });
+  }, []);
+
+  /** List row tapped: select it and move the map to the matching pin. */
+  const selectFromList = useCallback((stopId: string) => {
+    setRawSelection(stopId);
+    // `selectMarker` animates the camera and resolves when it arrives; a second
+    // tap cancels the first animation and *rejects*. A cancelled animation is
+    // not a failure, so the rejection is swallowed rather than surfaced — but
+    // it must be caught, or it becomes an unhandled rejection.
+    void mapRef.current?.selectMarker(stopId).catch(() => {});
+  }, []);
+
   const markers = useMemo(
     () =>
       (route?.stops ?? []).map((stop) => ({
@@ -253,6 +301,8 @@ export function RouteScreen({ onLog }: RouteScreenProps) {
       })),
     [route?.stops],
   );
+
+  const selectedStopId = reconcileSelection(rawSelection, route?.stops ?? []);
 
   const polylines = useMemo(
     () =>
@@ -293,6 +343,19 @@ export function RouteScreen({ onLog }: RouteScreenProps) {
           }}
           markers={markers}
           polylines={polylines}
+          // Marker tapped: record it and bring its row into view. The native
+          // callout opens on its own; this only mirrors the choice into the list.
+          onMarkerClick={(marker) => {
+            if (!marker.id) return;
+            setRawSelection(marker.id);
+            revealRow(marker.id);
+          }}
+          // Tapping empty map clears both sides. Google Maps does not fire this
+          // for marker taps, so it cannot undo a selection as it is made.
+          onMapClick={() => {
+            setRawSelection(null);
+            void mapRef.current?.selectMarker(undefined).catch(() => {});
+          }}
           uiSettings={{ myLocationButtonEnabled: false }}
         />
         {loading ? (
@@ -339,7 +402,17 @@ export function RouteScreen({ onLog }: RouteScreenProps) {
       </ScrollView>
 
       <ScrollView
+        ref={panelRef}
         style={styles.panel}
+        onLayout={(e) => {
+          viewportHeightRef.current = e.nativeEvent.layout.height;
+        }}
+        onScroll={(e) => {
+          scrollYRef.current = e.nativeEvent.contentOffset.y;
+        }}
+        // Without this, onScroll fires about once a second and the "is the row
+        // visible" check runs against a stale offset.
+        scrollEventThrottle={16}
         refreshControl={
           <RefreshControl refreshing={loading} onRefresh={() => void load()} tintColor="#8b949e" />
         }
@@ -405,13 +478,25 @@ export function RouteScreen({ onLog }: RouteScreenProps) {
             {route.stops.length > 0 ? (
               <>
                 <Text style={styles.heading}>stops</Text>
-                {route.stops.map((stop) => (
-                  <View key={stop.id} style={styles.stopRow}>
+                {route.stops.map((stop, i) => (
+                  <Pressable
+                    key={stop.id}
+                    testID={`stop-row-${i}`}
+                    onPress={() => selectFromList(stop.id)}
+                    onLayout={(e) => {
+                      const { y, height } = e.nativeEvent.layout;
+                      rowLayoutsRef.current.set(stop.id, { top: y, height });
+                    }}
+                    style={[
+                      styles.stopRow,
+                      selectedStopId === stop.id && styles.stopRowOn,
+                    ]}
+                  >
                     <Text style={styles.mono}>{describeDwell(stop)}</Text>
                     <Text style={styles.dim}>
                       {new Date(stop.arrived_at).toLocaleTimeString()}
                     </Text>
-                  </View>
+                  </Pressable>
                 ))}
               </>
             ) : null}
@@ -503,6 +588,11 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: '#21262d',
   },
+  // Background only, no left accent: a border would shift the row's text
+  // sideways as it became selected, and a list that twitches when you tap it
+  // reads as a bug. #21262d is the existing divider colour, one step up from
+  // the panel.
+  stopRowOn: { backgroundColor: '#21262d' },
   heading: { color: '#e6edf3', fontSize: 15, marginTop: 14, marginBottom: 4, ...bold },
   dim: { color: '#8b949e', fontSize: 13 },
   mono: { color: '#e6edf3', fontSize: 13, fontFamily: mono },
