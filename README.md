@@ -41,7 +41,7 @@ were tested against, including the runs that went wrong.
 | Queue durability | 500 readings across two sessions, 500 distinct `reading_id`, **0 duplicates**. 250 of them survived a force-stop mid-queue |
 | Total transport failure | 151 readings held through ~90 minutes of every upload being rejected — **0 quarantined, 0 dropped** — then delivered on the reconnect trigger |
 | Sustained tracking | A 45-minute drive: 101 real fixes (7.5–352 m accuracy, up to 19.6 m/s) and three on-device stops, through the background task and the offline queue |
-| Reconciliation | Device detection and server derivation agree to **5.7 s and 8.0 m on average** (worst 16 s / 24 m), with `derived_only = 0` |
+| Reconciliation | 53 matched pairs across the full history, agreeing to **19.8 s and 19.9 m on average** (worst 119 s / 48 m), alongside 14 client-only and 16 derived-only stops |
 | Battery (slice 2d) | Drain fell from **5.56 %/h to 3.06 %/h** over eleven days — 18 hours of tracking from full, up to 32.7. Holds after matching on fix rate |
 | Delivery under a real server fault | A batch the API answered `500` to for hours produced **20,913 rejected duplicates against 101 stored rows, and zero loss** |
 
@@ -212,10 +212,28 @@ bias*, not scatter — the device times arrival from the moment motion ceases, w
 server can only anchor on the first sample already at rest. That is what a signed mean is
 for; an absolute mean would report the same number for random disagreement.
 
-Real device data has since agreed more closely — **5.7 s and 8.0 m on average**, worst case
-16 s and 24 m, still with `derived-only = 0`. The real phone uses a 90 s dwell threshold
-against the server's 120 s, a narrower gap than the simulator's 45 s, which is most of why
-the client-only count fell.
+Real device data tells a rougher story, and it is the more useful one. Derived over the
+whole history on a cleaned position stream:
+
+```
+client stops 67   derived 69   matched 53   client-only 14   derived-only 16
+mean signed delta +19.8s       mean distance 19.9m     worst 119s / 48m
+```
+
+Three things to take from that. The agreement is **real but looser than the simulator's**,
+which is what should be expected once GPS accuracy varies between 7 m and 350 m instead of
+being synthesised. The signed mean is still a bias rather than scatter, and still in the
+direction the simulator predicted — the device marks arrival when motion ceases, the server
+when it first sees a sample at rest.
+
+And **`derived-only` is 16, not 0.** An earlier reading of this data put it at zero, but
+that was computed over three matched pairs from a single September afternoon, before
+derivation had ever been run across October. The server finds 16 stops the device never
+reported, clustered on days with holes in the position stream — the same defect described
+under [Gaps](#gaps). A stop the device cannot see because it is not sampling is a stop the
+server derives from the positions that arrive either side of it. The honest conclusion is
+that the 90 s threshold is not yet vindicated, and the gap rule has to land before these
+numbers mean anything about threshold tuning.
 
 Derivation recomputes a window rather than reacting to readings as they arrive, because a
 device leaving a dead zone delivers hours-old readings that a streaming detector would
