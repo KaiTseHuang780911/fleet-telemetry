@@ -109,8 +109,14 @@ Worth knowing before suggesting commands — this machine is not a typical Unix 
 Phase 1 is complete (schema, ingestion with shed-load backpressure, derivation,
 reconciliation; CI green on Linux with the race detector and a real SIGTERM test).
 
+Phase 3 hardening has started ahead of 2f closing: ESLint is in and wired into
+`npm run lint`; two Maestro E2E flows exist in `mobile/.maestro` and pass against a USB
+device, but **are not on CI** — that job is designed and undecided. Sentry is not started.
+Phase 4 (`/web` dashboard) and Phase 5 (NL query) are untouched; `/web` holds only a
+`.gitkeep`.
+
 The mobile app is at `/mobile`: Expo SDK 57, RN 0.86, TypeScript strict plus
-`noUncheckedIndexedAccess`. **228 unit tests across 15 files.** Slice 1 is the durable
+`noUncheckedIndexedAccess`. **241 unit tests across 16 files.** Slice 1 is the durable
 offline outbox, 2 is background location through a foreground service, 2c is on-device
 arrival detection, 2e is the route map.
 
@@ -195,15 +201,30 @@ empty queue. Release SHA-1 is
 - *Slice 2, sustained.* A 45-minute drive produced 101 real fixes (7.5-352 m accuracy, up to
   19.6 m/s) through the background task and the offline queue, plus three on-device stops of
   6m18s, 2m36s and 12m32s. Four days of tracking since: **3,200+ positions, 30 client stops**.
-- *Slice 2c, reconciled.* `stop_event_matches` holds rows at last. On real data the device's
-  detector and the server's independent derivation agree to **5.7 s and 8.0 m on average**
-  (worst 16 s / 24 m), with `derived_only = 0` — the server found no stop the device missed,
-  which is early evidence the 90 s dwell threshold is not too conservative.
+- *Slice 2c, reconciled.* Derived over the full history on 2026-10-31, after clearing the
+  synthetic rows: **53 matched pairs agreeing to 19.8 s and 19.9 m on average**, worst
+  119 s / 48 m, with **14 client-only and 16 derived-only**.
+  **This supersedes the 5.7 s / 8.0 m / `derived_only = 0` figure quoted here until
+  2026-10-31.** That was the mean of *three* pairs matched on 2026-09-18 — derivation had
+  never been run across October, so 64 of the 67 client stops had never been reconciled.
+  The zero was being read as evidence that the 90 s dwell threshold is not too
+  conservative. It is not: the server finds 16 stops the device never reported, clustered
+  on the days with holes in the position stream. Do not quote a reconciliation number
+  without the pair count beside it.
 - *Slice 2d, measured.* Eleven days with the sampling tiers live: drain fell from
   **5.56 %/h to 3.06 %/h** — 18 hours from full to 32.7. Holds after matching on fix rate,
   so it is not usage mix. The mechanism is not the one ADR-008 predicted: delivery rate
   barely moved (52.3 s between stationary fixes before, 52.1 s after), so the saving comes
   from the displacement filter widening rather than from fewer fixes.
+- *Slice 2e, linked selection.* Verified on the device 2026-10-31, measured from the view
+  hierarchy rather than by eye. Tapping a row highlights it and opens that pin's callout;
+  tapping a pin whose row is off-screen scrolls the list so the row's bottom sits **24 px**
+  above the panel edge, which is the `margin: 8` in `src/route/selection.ts` at this
+  device's 3.0 density; tapping that same pin again leaves every row at byte-identical
+  bounds, so the already-visible branch really does decline to scroll; tapping empty map
+  clears both the callout and the highlight. Note when testing by hand: a tap on a marker
+  *cluster* selects whichever pin is on top, which is not necessarily the one you meant —
+  check the highlighted row, not the callout, before concluding anything about scrolling.
 - *Slice 1 under real failure.* A batch carrying both reports of one stop made the API answer
   500 for hours; the client kept everything and retried, producing **20,913 rejected
   duplicates against 101 stored rows and zero loss**. The guarantee ADR-005 claims is the one
@@ -226,7 +247,29 @@ bytecode, process start time, signing certificate.
 - Device auto-registration is a development convenience, not authentication.
 - A crash between `202` and the server-side flush loses buffered readings. See ADR-003.
 - A stop the vehicle arrives at and never leaves stays open forever, and nothing notices.
-  One such row has been open since 2026-09-20. Real, visible in production data, unhandled.
+  One derived row has been open since **2026-09-17 14:47:07** (not 09-20, as this file said
+  until 2026-10-31). Because an open stop overlaps every later window, it comes back from
+  *every* query. Real, visible in production data, unhandled.
+- **A long silence that ends where it began absorbs the gap into the stop.** `foldFix`
+  already closes a stop at the last fix seen *inside* the radius rather than at the
+  departing fix, so a coverage gap cannot stretch a stop the vehicle drives away from. It
+  cannot help when the vehicle comes back. Traced on 2026-10-31: a client stop of
+  **232h 38m**, arrived 10-20 15:44:44, no fixes at all for 207.9 h, next fix 3 m from the
+  anchor — inside the radius, so `lastInsideAt` advanced across the whole gap — then a fix
+  at 58 m closed it at 10-30 08:22:48. The fix is a staleness rule on the input side, not
+  on departure. Wants ADR-009, and the server's derivation needs the same rule or the two
+  sides disagree by construction.
+- **Readings from the debug Record buttons bypass the detector.** `detectStops` is called
+  only from `src/location/task.ts`; `record()` enqueues straight to the outbox. Synthetic
+  readings therefore reach Postgres without updating detector state, and the server derives
+  movement the device never saw. 1,500 such rows were deleted on 2026-10-31 (backups in
+  `E:\Claude\backups\`, outside the repo). They are identifiable by `accuracy_m IS NULL` —
+  every real fix carries an accuracy.
+- **Derivation does not run on a schedule.** `DERIVE_LOOKBACK_MS` defaults to 24 h and the
+  periodic runner only starts when `DERIVE_INTERVAL_MS` is set, which it is not. So
+  reconciliation only moves when `npm run derive` is run by hand — which is how it fell six
+  weeks behind without anything looking wrong. Decide this before the dashboard reads the
+  derived tables.
 - Detection thresholds (90 s dwell, 50 m radius) remain guesses, though now with
   reconciliation data to tune against rather than nothing.
 - **Local history covers 7 days; anything older is server-only.** The route screen reads
