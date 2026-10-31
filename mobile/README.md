@@ -138,10 +138,17 @@ specific to this app:
   interface the SQLite store implements, so the *contract* is covered, but the SQL itself
   runs only on a device — where it now has for weeks, with the results above. A test
   against an in-process SQLite would still be worth having
-- **A gap in the position stream reads as dwelling.** Dwell is arrival-to-departure with no
-  rule about the interval between samples, so a stop spans any period the app was not
-  reporting; one real stop measured 232 h across a nine-day hole in the data. Needs a
-  maximum-gap rule, and an ADR, because it changes what a stop means
+- **A long silence ending where it began absorbs the gap into the stop.** `foldFix` closes
+  a stop at the last fix seen *inside* the radius, which protects against a coverage gap
+  the vehicle drives away from — but not against one it returns from. One real stop
+  measured **232 h**: 207.9 hours with no fixes at all, then a fix 3 m from the anchor
+  that advanced `lastInsideAt` across the entire gap. Needs a staleness rule on the input
+  side, and an ADR, because it changes what a stop means
+- **Readings minted by the debug Record buttons bypass the detector.** `detectStops` runs
+  only in the background location task, so synthetic readings reach the server without
+  updating detector state. Convenient for exercising the queue; it also leaves the
+  device's stop state stale while the server's derivation sees movement, which shows up as
+  a reconciliation disagreement that is not a real one
 - **Thresholds are guesses** — 90 s dwell, 50 m radius — now with reconciliation data to
   tune against
 - **Local route history covers 7 days.** Older windows are fetched from the server every

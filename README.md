@@ -240,13 +240,16 @@ is a known defect waiting for a reason to matter.
 
 ### Known defects and rough edges
 
-- **A gap in the position stream is indistinguishable from standing still.** Dwell is
-  measured from arrival to departure with no rule about the interval between consecutive
-  samples, so a stop stretches across any period when the app was not reporting. Observed:
-  a client stop of **232 h** (2026-10-20 to 2026-10-30) whose last position was logged on
-  2026-10-21 — nine days of it are a data hole, not dwelling. The fix is a maximum-gap
-  rule that closes a stop at its last known sample; it changes what a stop *means*, so it
-  needs an ADR rather than a patch.
+- **A long silence ending where it began absorbs the gap into the stop.** The detector
+  already refuses to time a departure from the departing fix, using the last fix seen
+  *inside* the radius instead, precisely so a coverage gap cannot stretch a stop. That
+  guard cannot help when the vehicle comes back to the same place. Observed: a client stop
+  of **232 h**, 2026-10-20 15:44 to 2026-10-30 08:22, in which the device produced no
+  fixes for 207.9 hours and its next one landed **3 m from the anchor** — inside the
+  radius, so the stop's last-inside time advanced across the whole gap. The fix is on the
+  input side: when the interval since the last fix exceeds a threshold, treat the anchor
+  as stale and start a fresh candidate rather than extending it. It changes what a stop
+  *means*, so it needs an ADR rather than a patch.
 - **A stop the vehicle arrives at and never leaves stays open forever, and nothing notices.**
   The same root cause from the other side. One derived row has been open since
   2026-09-17 — and because an open stop overlaps every later window, it is returned by
