@@ -250,3 +250,195 @@ func (s *Store) SummariseReconciliation(ctx context.Context, from, to time.Time)
 	}
 	return out, nil
 }
+
+// MaxReconciliationRows bounds one detail read.
+//
+// The aggregate above is always one row however much history it covers; the
+// detail is one row per pair, so an unqualified window over a year of a real
+// fleet would be large. 1,000 is well above anything a human reads and well
+// below anything that strains a browser.
+const MaxReconciliationRows = 1000
+
+// MatchedStopPair is one reconciled pair with both sides' facts, not just the
+// deltas between them.
+//
+// StopEventMatch — the type derivation writes — carries only the two ids and
+// the deltas, and has no JSON tags because nothing has ever serialised it.
+// "19.8 s apart" is not useful without the two stops it is a distance between,
+// so this is the shape the API returns.
+type MatchedStopPair struct {
+	DeltaSeconds int       `json:"delta_seconds"`
+	DeltaMeters  float64   `json:"delta_meters"`
+	Client       StopEvent `json:"client"`
+	Derived      StopEvent `json:"derived"`
+}
+
+// ReconciliationDetail is the per-pair breakdown behind ReconciliationSummary.
+type ReconciliationDetail struct {
+	Matched []MatchedStopPair `json:"matched"`
+
+	// ClientOnly and DerivedOnly are the unmatched events on each side, and
+	// they are the point of the report rather than a remainder. A client-only
+	// stop means the thresholds disagree; a derived-only stop means the device
+	// missed a stop the position stream shows.
+	ClientOnly  []StopEvent `json:"client_only"`
+	DerivedOnly []StopEvent `json:"derived_only"`
+
+	// Truncated reports that at least one of the three lists hit the cap, for
+	// the same reason PositionPage carries it: a shortened list is otherwise
+	// indistinguishable from a short one.
+	Truncated bool `json:"truncated"`
+}
+
+// DetailReconciliation returns the pairs and the unmatched events in a window.
+//
+// The windowing deliberately mirrors SummariseReconciliation exactly — both
+// sides filtered on arrived_at, and a pair included when its *client* event
+// falls in the window. That asymmetry is inherited, not chosen: it means a pair
+// whose derived half sits just outside the window still counts as matched, and
+// a derived event whose client partner is outside reads as derived-only. The
+// alternative is a detail view whose counts contradict the summary shown beside
+// it, which is worse than an explainable edge.
+func (s *Store) DetailReconciliation(
+	ctx context.Context, from, to time.Time, limit int,
+) (ReconciliationDetail, error) {
+	if limit <= 0 || limit > MaxReconciliationRows {
+		limit = MaxReconciliationRows
+	}
+
+	out := ReconciliationDetail{
+		Matched:     make([]MatchedStopPair, 0),
+		ClientOnly:  make([]StopEvent, 0),
+		DerivedOnly: make([]StopEvent, 0),
+	}
+
+	// One more than asked for, so "there were more" needs no second count.
+	rows, err := s.pool.Query(ctx, `
+		SELECT m.delta_seconds, m.delta_meters,
+		       c.id, c.vehicle_id, c.trip_id, c.source, c.arrived_at, c.departed_at, c.lat, c.lon,
+		       d.id, d.vehicle_id, d.trip_id, d.source, d.arrived_at, d.departed_at, d.lat, d.lon
+		  FROM stop_event_matches m
+		  JOIN stop_events c ON c.id = m.client_event_id
+		  JOIN stop_events d ON d.id = m.derived_event_id
+		 WHERE c.arrived_at >= $1 AND c.arrived_at < $2
+		 ORDER BY c.arrived_at DESC
+		 LIMIT $3
+	`, from, to, limit+1)
+	if err != nil {
+		return ReconciliationDetail{}, fmt.Errorf("query matched pairs: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var p MatchedStopPair
+		if err := rows.Scan(
+			&p.DeltaSeconds, &p.DeltaMeters,
+			&p.Client.ID, &p.Client.VehicleID, &p.Client.TripID, &p.Client.Source,
+			&p.Client.ArrivedAt, &p.Client.DepartedAt, &p.Client.Lat, &p.Client.Lon,
+			&p.Derived.ID, &p.Derived.VehicleID, &p.Derived.TripID, &p.Derived.Source,
+			&p.Derived.ArrivedAt, &p.Derived.DepartedAt, &p.Derived.Lat, &p.Derived.Lon,
+		); err != nil {
+			return ReconciliationDetail{}, fmt.Errorf("scan matched pair: %w", err)
+		}
+		out.Matched = append(out.Matched, p)
+	}
+	if err := rows.Err(); err != nil {
+		return ReconciliationDetail{}, fmt.Errorf("iterate matched pairs: %w", err)
+	}
+	if len(out.Matched) > limit {
+		out.Matched = out.Matched[:limit]
+		out.Truncated = true
+	}
+
+	clientOnly, truncated, err := s.unmatchedStops(ctx, SourceClient, from, to, limit)
+	if err != nil {
+		return ReconciliationDetail{}, err
+	}
+	out.ClientOnly = clientOnly
+	out.Truncated = out.Truncated || truncated
+
+	derivedOnly, truncated, err := s.unmatchedStops(ctx, SourceDerived, from, to, limit)
+	if err != nil {
+		return ReconciliationDetail{}, err
+	}
+	out.DerivedOnly = derivedOnly
+	out.Truncated = out.Truncated || truncated
+
+	return out, nil
+}
+
+// unmatchedStops lists stop events of one source in the window that no match
+// row refers to.
+//
+// Two constant queries rather than one with the join column chosen at runtime.
+// A CASE inside the correlated predicate would be one query, but it could not
+// use either index on stop_event_matches, and building the column name into the
+// string is the kind of SQL assembly worth avoiding even where it is provably
+// safe.
+//
+// Note on cost: the outer filter is source + arrived_at across every vehicle,
+// and stop_events is indexed on (vehicle_id, arrived_at DESC), so this is a
+// sequential scan. At 160 rows that is the right trade — an index chosen for a
+// table this small would be guessing at a query pattern the dashboard has not
+// yet demonstrated. Revisit if stop_events reaches a size where it shows.
+func (s *Store) unmatchedStops(
+	ctx context.Context, source string, from, to time.Time, limit int,
+) ([]StopEvent, bool, error) {
+	const clientSideQuery = `
+		SELECT e.id, e.vehicle_id, e.trip_id, e.source, e.arrived_at, e.departed_at, e.lat, e.lon
+		  FROM stop_events e
+		 WHERE e.source = 'client'
+		   AND e.arrived_at >= $1 AND e.arrived_at < $2
+		   AND NOT EXISTS (
+		        SELECT 1 FROM stop_event_matches m WHERE m.client_event_id = e.id
+		   )
+		 ORDER BY e.arrived_at DESC
+		 LIMIT $3`
+
+	const derivedSideQuery = `
+		SELECT e.id, e.vehicle_id, e.trip_id, e.source, e.arrived_at, e.departed_at, e.lat, e.lon
+		  FROM stop_events e
+		 WHERE e.source = 'derived'
+		   AND e.arrived_at >= $1 AND e.arrived_at < $2
+		   AND NOT EXISTS (
+		        SELECT 1 FROM stop_event_matches m WHERE m.derived_event_id = e.id
+		   )
+		 ORDER BY e.arrived_at DESC
+		 LIMIT $3`
+
+	var query string
+	switch source {
+	case SourceClient:
+		query = clientSideQuery
+	case SourceDerived:
+		query = derivedSideQuery
+	default:
+		return nil, false, fmt.Errorf("unmatched stops: unknown source %q", source)
+	}
+
+	rows, err := s.pool.Query(ctx, query, from, to, limit+1)
+	if err != nil {
+		return nil, false, fmt.Errorf("query unmatched %s stops: %w", source, err)
+	}
+	defer rows.Close()
+
+	out := make([]StopEvent, 0)
+	for rows.Next() {
+		var e StopEvent
+		if err := rows.Scan(
+			&e.ID, &e.VehicleID, &e.TripID, &e.Source,
+			&e.ArrivedAt, &e.DepartedAt, &e.Lat, &e.Lon,
+		); err != nil {
+			return nil, false, fmt.Errorf("scan unmatched %s stop: %w", source, err)
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, fmt.Errorf("iterate unmatched %s stops: %w", source, err)
+	}
+
+	if len(out) > limit {
+		return out[:limit], true, nil
+	}
+	return out, false, nil
+}

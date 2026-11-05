@@ -187,3 +187,35 @@ func parseWindow(w http.ResponseWriter, r *http.Request) (from, to time.Time, ok
 	}
 	return from, to, true
 }
+
+// handleReconciliationDetail returns the pairs behind the reconciliation
+// aggregate, plus the unmatched events on both sides.
+//
+// handleReconciliation answers "how far apart are the two sources"; this
+// answers "which stops, and by how much". The second question is the one that
+// tunes a threshold — a mean of 19.8 s says nothing about whether the worst
+// case is one bad pair or a systematic bias.
+func (s *Server) handleReconciliationDetail(w http.ResponseWriter, r *http.Request) {
+	from, to, ok := parseWindow(w, r)
+	if !ok {
+		return
+	}
+
+	limit := 0
+	if v := r.URL.Query().Get("limit"); v != "" {
+		parsed, err := strconv.Atoi(v)
+		if err != nil || parsed <= 0 {
+			writeError(w, http.StatusBadRequest, "limit must be a positive integer")
+			return
+		}
+		limit = parsed
+	}
+
+	detail, err := s.store.DetailReconciliation(r.Context(), from, to, limit)
+	if err != nil {
+		s.logger.Error("detail reconciliation", "err", err)
+		writeError(w, http.StatusInternalServerError, "could not detail reconciliation")
+		return
+	}
+	writeJSON(w, http.StatusOK, detail)
+}

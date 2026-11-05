@@ -1,0 +1,125 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// FleetVehicle is one vehicle together with its newest known position.
+//
+// Vehicle is embedded rather than nested, so the JSON is flat: id, external_id,
+// label and the rest sit alongside "latest". Embedding in Go promotes the inner
+// struct's fields to the outer one — it is field promotion, not inheritance,
+// and encoding/json flattens it the same way.
+type FleetVehicle struct {
+	Vehicle
+
+	// Latest is the vehicle's newest position, or nil if it has never reported.
+	//
+	// Nil rather than omitted: a vehicle that has registered and never sent a
+	// fix is a real state a dispatcher needs to see, and a missing key reads as
+	// "no such field" rather than "no data yet".
+	Latest *Position `json:"latest"`
+}
+
+// LatestPerVehicle returns every vehicle with its newest position, in one
+// round trip, most recently active first.
+//
+// This is the dispatch board's query. The alternative — list vehicles, then ask
+// for each one's last position — is N+1 requests for a screen whose whole job
+// is showing the fleet at once.
+//
+// LEFT JOIN LATERAL, not DISTINCT ON. Both express "newest row per group", but
+// DISTINCT ON has to sort every row in positions before it can discard all but
+// the first per vehicle, so its cost grows with history. The lateral runs one
+// index seek per vehicle against positions_vehicle_recorded_idx — the composite
+// index from ADR-001 — so its cost grows with the fleet instead. With 8,720
+// positions and one vehicle that difference is invisible; with a year of data
+// it is the difference between a seek and a sort.
+//
+// LEFT, so a vehicle that has never reported still appears. An INNER join would
+// make a freshly registered device invisible on the board that exists to show
+// it — which is the same failure mode that once left the route screen showing a
+// wiped device's empty window.
+func (s *Store) LatestPerVehicle(ctx context.Context) ([]FleetVehicle, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT v.id, v.external_id, v.label, v.created_at,
+		       p.reading_id, p.recorded_at, p.received_at, p.lat, p.lon,
+		       p.speed_mps, p.heading_deg, p.accuracy_m, p.battery_pct, p.motion_state
+		  FROM vehicles v
+		  LEFT JOIN LATERAL (
+		        SELECT reading_id, recorded_at, received_at, lat, lon,
+		               speed_mps, heading_deg, accuracy_m, battery_pct, motion_state
+		          FROM positions
+		         WHERE vehicle_id = v.id
+		         ORDER BY recorded_at DESC
+		         LIMIT 1
+		  ) p ON true
+		 ORDER BY p.recorded_at DESC NULLS LAST, v.external_id
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("query fleet latest: %w", err)
+	}
+	defer rows.Close()
+
+	// Non-nil empty slice so the handler encodes [] rather than null.
+	out := make([]FleetVehicle, 0)
+	for rows.Next() {
+		var (
+			fv FleetVehicle
+
+			// Every column from the lateral is nullable because the join is
+			// LEFT, including the ones that are NOT NULL in the table. Scanning
+			// them into pointers is what lets "this vehicle has no position" be
+			// distinguished from "latitude zero".
+			readingID  *uuid.UUID
+			recordedAt *time.Time
+			receivedAt *time.Time
+			lat, lon   *float64
+
+			speedMPS    *float32
+			headingDeg  *float32
+			accuracyM   *float32
+			batteryPct  *int16
+			motionState *string
+		)
+
+		if err := rows.Scan(
+			&fv.ID, &fv.ExternalID, &fv.Label, &fv.CreatedAt,
+			&readingID, &recordedAt, &receivedAt, &lat, &lon,
+			&speedMPS, &headingDeg, &accuracyM, &batteryPct, &motionState,
+		); err != nil {
+			return nil, fmt.Errorf("scan fleet vehicle: %w", err)
+		}
+
+		// recorded_at of the newest row is by definition max(recorded_at), so
+		// LastReportedAt comes free here rather than needing the correlated
+		// subquery ListVehicles uses.
+		fv.LastReportedAt = recordedAt
+
+		if readingID != nil && recordedAt != nil && receivedAt != nil && lat != nil && lon != nil {
+			fv.Latest = &Position{
+				ReadingID:   *readingID,
+				VehicleID:   fv.ID,
+				RecordedAt:  *recordedAt,
+				ReceivedAt:  *receivedAt,
+				Lat:         *lat,
+				Lon:         *lon,
+				SpeedMPS:    speedMPS,
+				HeadingDeg:  headingDeg,
+				AccuracyM:   accuracyM,
+				BatteryPct:  batteryPct,
+				MotionState: motionState,
+			}
+		}
+
+		out = append(out, fv)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate fleet latest: %w", err)
+	}
+	return out, nil
+}

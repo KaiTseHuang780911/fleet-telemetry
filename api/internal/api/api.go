@@ -33,6 +33,8 @@ type Store interface {
 	VehicleIDForDevice(ctx context.Context, externalID string) (uuid.UUID, error)
 	InsertClientStopEvents(ctx context.Context, events []store.StopEvent) (int, error)
 	SummariseReconciliation(ctx context.Context, from, to time.Time) (store.ReconciliationSummary, error)
+	DetailReconciliation(ctx context.Context, from, to time.Time, limit int) (store.ReconciliationDetail, error)
+	LatestPerVehicle(ctx context.Context) ([]store.FleetVehicle, error)
 }
 
 // Server holds handler dependencies.
@@ -79,6 +81,8 @@ func (s *Server) Routes() http.Handler {
 		r.Get("/vehicles/{id}/positions", s.handleVehiclePositions)
 		r.Get("/vehicles/{id}/days", s.handleVehicleDays)
 		r.Get("/reconciliation", s.handleReconciliation)
+		r.Get("/reconciliation/matches", s.handleReconciliationDetail)
+		r.Get("/fleet/latest", s.handleFleetLatest)
 	})
 
 	return r

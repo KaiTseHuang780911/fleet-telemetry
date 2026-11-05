@@ -77,6 +77,14 @@ func (f *fakeStore) SummariseReconciliation(context.Context, time.Time, time.Tim
 	return store.ReconciliationSummary{}, nil
 }
 
+func (f *fakeStore) DetailReconciliation(context.Context, time.Time, time.Time, int) (store.ReconciliationDetail, error) {
+	return store.ReconciliationDetail{}, nil
+}
+
+func (f *fakeStore) LatestPerVehicle(context.Context) ([]store.FleetVehicle, error) {
+	return nil, nil
+}
+
 type fakeWriter struct {
 	accept   bool
 	received [][]store.Position
