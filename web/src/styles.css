@@ -1,0 +1,153 @@
+/* Plain CSS, no framework. A dependency for a seven-row table would be a
+   dependency to justify, and CLAUDE.md asks for that justification. */
+
+:root {
+  --bg: #11151a;
+  --panel: #171d24;
+  --line: #262f3a;
+  --text: #e4e9ef;
+  --muted: #8b97a6;
+  --live: #35c46b;
+  --recent: #d9a93a;
+  --stale: #d9603a;
+  --silent: #5a6675;
+  --error: #ff6b6b;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+main {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 32px 24px 64px;
+}
+
+h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.subtitle {
+  margin: 4px 0 24px;
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* An in-flight poll. Visible but not animated enough to distract. */
+.pulse {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 8px;
+  border-radius: 50%;
+  background: var(--live);
+  vertical-align: middle;
+  animation: fade 1s ease-in-out infinite alternate;
+}
+
+@keyframes fade {
+  from { opacity: 0.25; }
+  to { opacity: 1; }
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+th,
+td {
+  padding: 10px 14px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+}
+
+th {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.label {
+  font-weight: 500;
+}
+
+/* Tabular figures so coordinates and ages do not jiggle on each poll. */
+.coords,
+.age,
+td {
+  font-variant-numeric: tabular-nums;
+}
+
+.coords {
+  font-family: ui-monospace, "Cascadia Mono", Menlo, monospace;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 10px;
+  border-radius: 50%;
+  vertical-align: middle;
+}
+
+.dot-live { background: var(--live); }
+.dot-recent { background: var(--recent); }
+.dot-stale { background: var(--stale); }
+.dot-silent { background: var(--silent); }
+
+.age-stale { color: var(--stale); }
+.age-silent { color: var(--silent); }
+
+.never,
+.empty {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.empty {
+  padding: 24px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.error {
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  color: var(--error);
+  background: rgba(255, 107, 107, 0.08);
+  border: 1px solid rgba(255, 107, 107, 0.3);
+  border-radius: 8px;
+}
+
+footer p {
+  margin-top: 24px;
+  color: var(--muted);
+  font-size: 12px;
+}

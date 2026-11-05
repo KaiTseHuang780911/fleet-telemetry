@@ -1,0 +1,161 @@
+/**
+ * Wire types for the Go API, written by hand to mirror the `json:"..."` tags on
+ * the structs in api/internal/store and internal/wire.
+ *
+ * Hand-written rather than generated. There is no OpenAPI spec to generate
+ * from, and the two tools that could produce one — a spec maintained beside the
+ * Go code, or tygo reading the structs — each add a toolchain to keep seven
+ * endpoints in step. See ADR-009.
+ *
+ * The drift that choice risks is covered instead by
+ * api/internal/api/contract_test.go, which pins the exact JSON key set of every
+ * response. Rename a Go field and that Go test fails naming this file. It does
+ * NOT verify this file is right — only that the server still sends what this
+ * file was written against.
+ *
+ * ## The one subtlety worth reading before editing
+ *
+ * `?:` and `| null` mean different things here, and they are not
+ * interchangeable:
+ *
+ * - `field?: T` — Go has `json:"field,omitempty"` on a pointer, so when it is
+ *   unset **the key is absent from the response entirely**. Reading it gives
+ *   `undefined`, never `null`.
+ * - `field: T | null` — Go has no `omitempty`, so the key is always present and
+ *   arrives as `null` when unset.
+ *
+ * Getting these backwards type-checks cleanly and fails at runtime. The
+ * TestOptionalKeysVanishWhenEmpty case in contract_test.go is what holds each
+ * one to its Go tag.
+ */
+
+/** A UUID as the API renders it. v7 for anything the device mints. */
+export type UUID = string;
+
+/** An RFC 3339 timestamp. Go parses and emits these; JS needs `new Date(...)`. */
+export type Timestamp = string;
+
+/**
+ * Both halves of the hybrid in ADR-002: what the device decided for itself, and
+ * what the server derived from the raw position stream. The database enforces
+ * this with a CHECK constraint, so the union is exhaustive.
+ */
+export type EventSource = 'client' | 'derived';
+
+/** GET /v1/vehicles */
+export interface Vehicle {
+  id: UUID;
+  external_id: string;
+  label: string;
+  created_at: Timestamp;
+  /** Newest position's recorded_at, or null if the vehicle has never reported. */
+  last_reported_at: Timestamp | null;
+}
+
+/**
+ * One row of GET /v1/fleet/latest.
+ *
+ * `extends Vehicle` because the Go struct embeds Vehicle, which promotes its
+ * fields — the JSON is flat, with `latest` sitting alongside `id` and `label`
+ * rather than wrapping them.
+ */
+export interface FleetVehicle extends Vehicle {
+  /** Null for a registered device that has not sent a fix yet. */
+  latest: Position | null;
+}
+
+/** A single reading. Every optional field here is a sensor that may be absent. */
+export interface Position {
+  reading_id: UUID;
+  vehicle_id: UUID;
+  /** When the vehicle was there. Hours older than received_at after an outage. */
+  recorded_at: Timestamp;
+  /** When the server heard about it. */
+  received_at: Timestamp;
+  lat: number;
+  lon: number;
+  speed_mps?: number;
+  heading_deg?: number;
+  /** Metres. Absent on readings the debug Record buttons minted — see CLAUDE.md. */
+  accuracy_m?: number;
+  battery_pct?: number;
+  motion_state?: string;
+}
+
+/** GET /v1/vehicles/{id}/positions */
+export interface PositionPage {
+  positions: Position[];
+  /**
+   * True when the window held more rows than the cap allowed. Worth surfacing:
+   * a route drawn from a truncated stream looks exactly like a vehicle that
+   * stopped reporting.
+   */
+  truncated: boolean;
+}
+
+/** GET /v1/vehicles/{id}/days */
+export interface ActiveDay {
+  /** Midnight of that day in the zone the request asked for. */
+  day: Timestamp;
+  fixes: number;
+  first: Timestamp;
+  last: Timestamp;
+}
+
+/** GET /v1/vehicles/{id}/stops */
+export interface StopEvent {
+  id: UUID;
+  vehicle_id: UUID;
+  trip_id: UUID | null;
+  source: EventSource;
+  arrived_at: Timestamp;
+  /** Null while the stop is still open — the vehicle has not left yet. */
+  departed_at: Timestamp | null;
+  lat: number;
+  lon: number;
+}
+
+/** GET /v1/vehicles/{id}/trips */
+export interface Trip {
+  id: UUID;
+  vehicle_id: UUID;
+  source: EventSource;
+  started_at: Timestamp;
+  ended_at: Timestamp | null;
+  distance_m: number;
+  received_at: Timestamp;
+}
+
+/** GET /v1/reconciliation */
+export interface ReconciliationSummary {
+  client_stops: number;
+  derived_stops: number;
+  matched: number;
+  /** Stops the device reported that the server never derived. */
+  client_only: number;
+  /** Stops the server derived that the device never reported. */
+  derived_only: number;
+  mean_delta_seconds: number;
+  mean_delta_meters: number;
+}
+
+/** One reconciled pair, with both stops rather than only the deltas. */
+export interface MatchedStopPair {
+  delta_seconds: number;
+  delta_meters: number;
+  client: StopEvent;
+  derived: StopEvent;
+}
+
+/** GET /v1/reconciliation/matches */
+export interface ReconciliationDetail {
+  matched: MatchedStopPair[];
+  client_only: StopEvent[];
+  derived_only: StopEvent[];
+  truncated: boolean;
+}
+
+/** The body of any 4xx or 5xx from this API. */
+export interface ErrorBody {
+  error: string;
+}
