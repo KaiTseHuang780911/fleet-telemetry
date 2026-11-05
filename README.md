@@ -9,10 +9,11 @@ natural-language query layer read it back.
 Built as one coherent system rather than four unrelated demos — the mobile app is what
 generates the data everything else consumes.
 
-> **Status — 2026-10-31.** Phases 1 and 2 are built and running against a real Android
-> phone, with weeks of tracking in Postgres. Phase 2 has one slice left, a signed release
-> build. The dashboard and the NL query layer are not started — `web/` is an empty
-> placeholder. Everything missing is listed under [Gaps](#gaps), not quietly omitted.
+> **Status — 2026-11-05.** Phases 1 and 2 are built and running against a real Android
+> phone, with seven weeks of tracking in Postgres. Phase 2 has one slice left, a signed
+> release build. Phase 4 has started: the dashboard's first slice is up, reading live data.
+> The NL query layer is not started. Everything missing is listed under
+> [Gaps](#gaps), not quietly omitted.
 
 ---
 
@@ -24,7 +25,7 @@ generates the data everything else consumes.
 | 1 | Schema, ingestion, derivation, reconciliation | Done. CI green on Linux with the race detector and a real `SIGTERM` shutdown test |
 | 2 | Android driver app | Five of six slices done and **proven on hardware**. Slice 2f (EAS build to a signed APK) remains |
 | 3 | Hardening | ESLint done. Maestro E2E flows written and passing against a USB device; the CI job for them is not written. Sentry not started |
-| 4 | Dashboard (`web/`) | Not started. The API endpoints it needs already exist and are exercised by the mobile client |
+| 4 | Dashboard (`web/`) | Slice 3a done: Vite + React + TypeScript, a fleet board reading live data through the dev proxy, 38 unit tests. Map, reconciliation view and charts remain |
 | 5 | NL query layer | Not started |
 
 Phase 2's slices: **1** durable offline outbox · **2** background location via a foreground
@@ -83,9 +84,10 @@ sim/            Vehicle telemetry simulator (Go)
 internal/wire/  Telemetry wire format, shared by api/ and sim/
 mobile/         React Native + TypeScript driver app       (Phase 2)
   .maestro/     E2E flows
-web/            Vite + React + TypeScript dashboard        (Phase 4, placeholder)
+web/            Vite + React + TypeScript dashboard        (Phase 4)
+  src/api/      hand-written wire types, fetch client, query hooks
 scripts/        Database setup and reset SQL
-docs/adr/       Architecture decision records (001-008)
+docs/adr/       Architecture decision records (001-009)
 docs/BUILD_LOG.md
 ```
 
@@ -101,7 +103,7 @@ is importable from both services — `api/internal/wire/` would have been privat
 | API | Go, chi, pgx | Standard library first; no framework |
 | Database | PostgreSQL 17, plain | A well-indexed `positions` table holds millions of rows at this scale. Timescale is a later ADR, not a day-one dependency |
 | Ingestion | HTTP → buffered channel → batch writer | A real backpressure decision that can be explained line by line. A broker here would be resume-driven |
-| Web | Vite, React, TypeScript, MapLibre GL, Recharts | Phase 4; nothing written yet |
+| Web | Vite, React, TypeScript, TanStack Query | Slice 3a. A dev proxy removes CORS without touching the Go service, and polling beats a push channel when the device only uploads every 30 s — ADR-009. MapLibre GL and Recharts arrive with the slices that need them |
 | E2E | Maestro | YAML flows, minimal setup, and it runs natively on Windows against a USB device — no WSL2. Running it on a CI emulator is planned, not done |
 
 ## Prerequisites
@@ -137,6 +139,8 @@ npm run dev               # API + simulator
 | `GET /v1/vehicles/{id}/positions` | The position stream over a window |
 | `GET /v1/vehicles/{id}/days` | Days that have data, with fix counts — what the route screen's day picker is built from |
 | `GET /v1/reconciliation` | How far the device's own stop detection and the server's derivation disagree |
+| `GET /v1/reconciliation/matches` | The pairs behind that aggregate, plus the unmatched events on both sides. `?limit=` caps it and the response reports truncation |
+| `GET /v1/fleet/latest` | Every vehicle with its newest position, in one query. The dispatch board's request — the alternative is N+1 |
 | `GET /healthz` | Liveness — never touches the database |
 | `GET /readyz` | Readiness — pings the database, reports ingest counters |
 
@@ -146,8 +150,18 @@ A batch containing one malformed reading has that reading returned in `rejected`
 the rest are accepted — failing the whole batch would make it a poison message that
 blocks the device's queue forever. See [ADR-003](docs/adr/003-ingestion-pipeline-and-backpressure.md).
 
-There is no CORS middleware. Nothing needs it yet — a native client is not a browser —
-and it will arrive with the dashboard rather than ahead of it.
+**There is still no CORS middleware, deliberately.** The dashboard's Vite dev server
+proxies `/api` to the Go service, so the browser only ever talks to one origin and there
+is no cross-origin request to permit. That keeps `go.mod` at four direct dependencies and
+leaves the production choice — real CORS, a reverse proxy, or serving the built SPA from
+the Go binary via `embed.FS` — as a one-file change rather than a commitment made early.
+See [ADR-009](docs/adr/009-dashboard-read-path.md).
+
+The response shapes are declared by hand in `web/src/api/types.ts`, and
+`api/internal/api/contract_test.go` pins every response's JSON key set so a Go field
+rename fails a Go test naming that file. It also pins which keys *vanish* when empty,
+because `omitempty` on a nil pointer drops the key entirely while a nil pointer without it
+serialises to `null` — a distinction the TypeScript encodes and no type checker verifies.
 
 ## Commands
 
@@ -157,11 +171,12 @@ and it will arrive with the dashboard rather than ahead of it.
 | `npm run dev:api` / `dev:sim` / `dev:web` | One at a time |
 | `npm run build` | Build both Go binaries into `bin/` |
 | `npm run derive` | Recompute trips, stops, and reconciliation over the lookback window |
-| `npm test` | Go tests **and** the mobile unit suite. Store integration tests skip unless `TEST_DATABASE_URL` is set |
+| `npm test` | Go tests, the mobile unit suite **and** the web unit suite. Store integration tests skip unless `TEST_DATABASE_URL` is set |
 | `npm run test:integration` | Store tests against a real Postgres |
-| `npm run lint` | `go vet`, a gofmt check, mobile `tsc --noEmit`, and mobile ESLint |
+| `npm run lint` | `go vet`, a gofmt check, then `tsc --noEmit` and ESLint for both mobile and web |
 | `npm run mobile:test` / `mobile:typecheck` / `mobile:lint` | The mobile checks individually |
 | `npm run mobile:e2e` | Maestro flows — needs a connected device and an installed build |
+| `npm run test:web` / `web:typecheck` / `web:lint` / `web:build` | The dashboard checks individually |
 | `npm run mobile:start` / `mobile:android` | Metro, and a debug build onto a device |
 | `npm run db:setup` | Create role and databases (idempotent) |
 | `npm run db:migrate` / `db:migrate:status` / `db:migrate:down` | Migrations |
@@ -212,12 +227,13 @@ bias*, not scatter — the device times arrival from the moment motion ceases, w
 server can only anchor on the first sample already at rest. That is what a signed mean is
 for; an absolute mean would report the same number for random disagreement.
 
-Real device data tells a rougher story, and it is the more useful one. Derived over the
-whole history on a cleaned position stream:
+Real device data tells a rougher story, and it is the more useful one. Derived
+2026-11-05 over the whole history — 2026-09-16 to 11-01, 9,622 positions, on a cleaned
+stream:
 
 ```
-client stops 67   derived 69   matched 53   client-only 14   derived-only 16
-mean signed delta +19.8s       mean distance 19.9m     worst 119s / 48m
+client stops 86   derived 91   matched 68   client-only 18   derived-only 23
+mean abs delta 21.4s       mean distance 18.4m     worst 120s / 48.4m
 ```
 
 Three things to take from that. The agreement is **real but looser than the simulator's**,
@@ -226,14 +242,18 @@ being synthesised. The signed mean is still a bias rather than scatter, and stil
 direction the simulator predicted — the device marks arrival when motion ceases, the server
 when it first sees a sample at rest.
 
-And **`derived-only` is 16, not 0.** An earlier reading of this data put it at zero, but
+And **`derived-only` is 23, not 0.** An earlier reading of this data put it at zero, but
 that was computed over three matched pairs from a single September afternoon, before
-derivation had ever been run across October. The server finds 16 stops the device never
+derivation had ever been run across October. The server finds stops the device never
 reported, clustered on days with holes in the position stream — the same defect described
 under [Gaps](#gaps). A stop the device cannot see because it is not sampling is a stop the
 server derives from the positions that arrive either side of it. The honest conclusion is
 that the 90 s threshold is not yet vindicated, and the gap rule has to land before these
 numbers mean anything about threshold tuning.
+
+These figures move every time derivation runs over new data, which is why the date and the
+pair count are quoted with them. `GET /v1/reconciliation/matches` returns the pairs behind
+them, so the claim is checkable rather than asserted.
 
 Derivation recomputes a window rather than reacting to readings as they arrive, because a
 device leaving a dead zone delivers hours-old readings that a streaming detector would
@@ -248,13 +268,15 @@ is a known defect waiting for a reason to matter.
 
 | | |
 |---|---|
-| **Dashboard** (`web/`) | Phase 4. The directory is a placeholder. Every endpoint it needs exists and is already exercised by the mobile client |
+| **Dashboard: map, reconciliation view, charts** | Phase 4, slices 3b–3e. Slice 3a is built — the fleet board. The reconciliation view's endpoint already exists; MapLibre GL and Recharts are not installed yet, deliberately, so each arrives with the slice that needs it |
+| **Dashboard authentication** | None. It is local-only and must stay that way until there is one. A shared bearer token lands with TLS, not before — see ADR-009 |
+| **Derivation in production** | Scheduled in-process locally (`DERIVE_INTERVAL_MS=60000`), which is **not** the production answer: every API replica would duplicate the work. An external scheduler does not exist yet |
 | **NL query layer** | Phase 5. Tool calling over this API, with an eval suite |
 | **Signed release build** | Slice 2f. The release keystore exists but is deliberately **not** wired into `build.gradle` yet: changing the signing key changes the app identity, which forces an uninstall and takes the SQLite outbox and device id with it. It gets switched deliberately, with an empty queue |
 | **TLS, and deleting `usesCleartextTraffic`** | The manifest flag must be *removed*, not narrowed, before anything ships. It is coupled to deploying the API, so it lands with that |
 | **Maestro on CI** | Two flows exist and pass against a USB device. An emulator job is designed but not written |
 | **Crash reporting** | Sentry, Phase 3. Not started |
-| **CORS** | Arrives with the dashboard |
+| **CORS, or whatever replaces it** | Not needed in development — the Vite proxy means there is no cross-origin request. A deployed dashboard needs middleware, a reverse proxy, or the SPA served from the Go binary. ADR-009 compares the three and defers the choice |
 
 ### Known defects and rough edges
 
@@ -277,6 +299,15 @@ is a known defect waiting for a reason to matter.
   radius on the server. Reconciliation now gives real data to tune them against, which is
   more than existed when they were picked.
 - **Derivation truncates trips straddling the window's start edge.**
+- **Scheduled derivation rewrites unchanged rows.** `ReplaceDerived` deletes and reinserts
+  every derived row in the window on every pass, so a 60-second interval over a 24-hour
+  lookback rewrites a mostly-identical day 1,440 times daily. Idempotent and cheap — a full
+  pass over 60 days of history measures ~75 ms — but pure WAL and dead tuples. A pass that
+  noticed no new positions and skipped the write would fix it.
+- **`GET /v1/reconciliation/matches` is a sequential scan.** It filters on `source` and
+  `arrived_at` across every vehicle, and `stop_events` is indexed on
+  `(vehicle_id, arrived_at DESC)`. At 177 rows that is the right trade; an index added now
+  would be guessing at a query pattern the dashboard has not demonstrated.
 - **Device auto-registration is a development convenience, not authentication.**
 - **A crash between the `202` and the server-side flush loses buffered readings.** The
   durability boundary is deliberate and documented in
@@ -297,7 +328,8 @@ is a known defect waiting for a reason to matter.
 
 - [`docs/adr/`](docs/adr/) — architecture decision records. 001-004 cover the server, 005
   the mobile outbox and its delivery guarantees, 006 the Android/Expo accommodations, 007
-  client-side arrival detection, 008 the battery measurements behind slice 2d
+  client-side arrival detection, 008 the battery measurements behind slice 2d, 009 how the
+  dashboard reads the system
 - [`docs/BUILD_LOG.md`](docs/BUILD_LOG.md) — per-session notes on what was delegated to
   Claude Code, what it got wrong, and what was corrected by hand. Currently behind: the
   newest entry is 2026-09-18

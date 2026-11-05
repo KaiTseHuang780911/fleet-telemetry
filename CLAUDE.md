@@ -112,8 +112,15 @@ reconciliation; CI green on Linux with the race detector and a real SIGTERM test
 Phase 3 hardening has started ahead of 2f closing: ESLint is in and wired into
 `npm run lint`; two Maestro E2E flows exist in `mobile/.maestro` and pass against a USB
 device, but **are not on CI** — that job is designed and undecided. Sentry is not started.
-Phase 4 (`/web` dashboard) and Phase 5 (NL query) are untouched; `/web` holds only a
-`.gitkeep`.
+Phase 5 (NL query) is untouched.
+
+**Phase 4 has started. Slice 3a is done** (2026-11-05): `/web` is a real Vite + React +
+TypeScript app, and the fleet board reads live data through the dev proxy. 38 unit tests.
+The four decisions behind it are ADR-009 — dev proxy over CORS, polling over push, no auth
+while local, and `DERIVE_INTERVAL_MS=60000`. Two endpoints landed with it:
+`GET /v1/fleet/latest` (every vehicle plus its newest position, one query) and
+`GET /v1/reconciliation/matches` (the pairs behind the aggregate, plus the unmatched
+events on both sides).
 
 The mobile app is at `/mobile`: Expo SDK 57, RN 0.86, TypeScript strict plus
 `noUncheckedIndexedAccess`. **241 unit tests across 16 files.** Slice 1 is the durable
@@ -122,7 +129,29 @@ arrival detection, 2e is the route map.
 
 ADRs 001-004 cover the server; **005** the mobile outbox and its delivery guarantees;
 **006** the Android/Expo accommodations — not optional reading before touching the mobile
-build; **007** client-side arrival detection; **008** the battery measurements behind 2d.
+build; **007** client-side arrival detection; **008** the battery measurements behind 2d;
+**009** how the dashboard reads the system.
+
+**Web notes (`/web`), read before touching it:**
+- **URLs in `src/` must stay relative** (`/api/v1/...`). The Vite proxy in
+  `vite.config.ts` is what removes CORS, and an absolute `http://localhost:8080`
+  anywhere defeats it — and turns the eventual production choice from a config change
+  into a rewrite.
+- **`web/src/api/types.ts` is hand-written** and `api/internal/api/contract_test.go` is
+  what stops it drifting: it pins the exact JSON key set of every response, and pins
+  which keys *vanish* on a zero value. That second case is the one that matters —
+  Go's `omitempty` on a nil pointer drops the key entirely (`field?: T` in TS), while a
+  nil pointer *without* `omitempty` serialises to `null` (`field: T | null`). Getting
+  those backwards type-checks cleanly and fails in a browser. Change a Go `json` tag and
+  that Go test fails naming the TypeScript file.
+- The contract test catches Go-side changes only. It does **not** verify the TypeScript
+  is right; a field mistyped on day one passes everything.
+- ESLint is 10.x here against 9.x in `/mobile`, and type-checked rules are scoped to
+  `**/*.ts(x)` — applied to every file they fail to load, because `eslint.config.js`
+  itself is not in a tsconfig project.
+- No `@types/node`, so no `process` in `vite.config.ts`; the proxy target is a constant.
+- MapLibre GL and Recharts are in the fixed stack but **deliberately not installed yet** —
+  they arrive with the slices that use them.
 
 **Mobile toolchain notes (Windows):**
 - JDK 17 (Temurin) is installed and `JAVA_HOME` points at it. `_JAVA_OPTIONS` is
@@ -201,16 +230,18 @@ empty queue. Release SHA-1 is
 - *Slice 2, sustained.* A 45-minute drive produced 101 real fixes (7.5-352 m accuracy, up to
   19.6 m/s) through the background task and the offline queue, plus three on-device stops of
   6m18s, 2m36s and 12m32s. Four days of tracking since: **3,200+ positions, 30 client stops**.
-- *Slice 2c, reconciled.* Derived over the full history on 2026-10-31, after clearing the
-  synthetic rows: **53 matched pairs agreeing to 19.8 s and 19.9 m on average**, worst
-  119 s / 48 m, with **14 client-only and 16 derived-only**.
-  **This supersedes the 5.7 s / 8.0 m / `derived_only = 0` figure quoted here until
-  2026-10-31.** That was the mean of *three* pairs matched on 2026-09-18 — derivation had
-  never been run across October, so 64 of the 67 client stops had never been reconciled.
-  The zero was being read as evidence that the 90 s dwell threshold is not too
-  conservative. It is not: the server finds 16 stops the device never reported, clustered
-  on the days with holes in the position stream. Do not quote a reconciliation number
-  without the pair count beside it.
+- *Slice 2c, reconciled.* Over all history (2026-09-16 to 11-01, 9,622 positions), derived
+  **2026-11-05**: **68 matched pairs agreeing to 21.4 s and 18.4 m on average**, worst
+  120 s / 48.4 m, with **18 client-only and 23 derived-only** out of 86 client and 91
+  derived stops.
+  Supersedes the 53-pair / 19.8 s / 19.9 m figure of 2026-10-31, which was correct for the
+  data then present — 902 positions and 19 client stops arrived afterwards. It in turn
+  superseded a 5.7 s / 8.0 m / `derived_only = 0` claim that was the mean of *three* pairs
+  from 2026-09-18, dating from when derivation had never been run across October.
+  **These numbers move every time derivation runs over new data, so quote the date and the
+  pair count or do not quote them.** The zero was once read as evidence that the 90 s dwell
+  threshold is not too conservative. It is not: the server finds 23 stops the device never
+  reported, clustered on the days with holes in the position stream.
 - *Slice 2d, measured.* Eleven days with the sampling tiers live: drain fell from
   **5.56 %/h to 3.06 %/h** — 18 hours from full to 32.7. Holds after matching on fix rate,
   so it is not usage mix. The mechanism is not the one ADR-008 predicted: delivery rate
@@ -265,11 +296,17 @@ bytecode, process start time, signing certificate.
   movement the device never saw. 1,500 such rows were deleted on 2026-10-31 (backups in
   `E:\Claude\backups\`, outside the repo). They are identifiable by `accuracy_m IS NULL` —
   every real fix carries an accuracy.
-- **Derivation does not run on a schedule.** `DERIVE_LOOKBACK_MS` defaults to 24 h and the
-  periodic runner only starts when `DERIVE_INTERVAL_MS` is set, which it is not. So
-  reconciliation only moves when `npm run derive` is run by hand — which is how it fell six
-  weeks behind without anything looking wrong. Decide this before the dashboard reads the
-  derived tables.
+- **Derivation runs on a schedule locally only, as of 2026-11-05.** `DERIVE_INTERVAL_MS`
+  is now 60000 in `.env` and in `.env.example`, with `DERIVE_LOOKBACK_MS` still 24 h, so
+  the in-process runner re-derives the last day every minute. 60 s rather than 15 s because
+  the device drains every 30 s and stationary fixes arrive ~52 s apart — a shorter interval
+  re-derives data that cannot have changed. A full pass over 60 days measured **~75 ms**,
+  so cost was never the constraint; the reason not to go faster is that `ReplaceDerived`
+  deletes and reinserts the window's rows on every pass, changed or not, which is pure WAL
+  and dead tuples. **Production is still unsolved** — 0 remains the right default there,
+  because every API replica running derivation duplicates the work, and no external
+  scheduler exists yet. Before 2026-11-05 this was unset everywhere, which is how
+  reconciliation fell six weeks behind without anything looking wrong. See ADR-009.
 - Detection thresholds (90 s dwell, 50 m radius) remain guesses, though now with
   reconciliation data to tune against rather than nothing.
 - **Local history covers 7 days; anything older is server-only.** The route screen reads
