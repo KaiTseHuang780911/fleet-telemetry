@@ -11,7 +11,8 @@ generates the data everything else consumes.
 
 > **Status — 2026-11-05.** Phases 1 and 2 are built and running against a real Android
 > phone, with seven weeks of tracking in Postgres. Phase 2 has one slice left, a signed
-> release build. Phase 4 has started: the dashboard's first slice is up, reading live data.
+> release build. Phase 4 is under way: three dashboard screens are up and reading live
+> data — the fleet board, reconciliation, and a per-vehicle route map.
 > The NL query layer is not started. Everything missing is listed under
 > [Gaps](#gaps), not quietly omitted.
 
@@ -25,7 +26,7 @@ generates the data everything else consumes.
 | 1 | Schema, ingestion, derivation, reconciliation | Done. CI green on Linux with the race detector and a real `SIGTERM` shutdown test |
 | 2 | Android driver app | Five of six slices done and **proven on hardware**. Slice 2f (EAS build to a signed APK) remains |
 | 3 | Hardening | ESLint done. Maestro E2E flows written and passing against a USB device; the CI job for them is not written. Sentry not started |
-| 4 | Dashboard (`web/`) | Slice 3a done: Vite + React + TypeScript, a fleet board reading live data through the dev proxy, 38 unit tests. Map, reconciliation view and charts remain |
+| 4 | Dashboard (`web/`) | Slices 3a, 3b and 3c done: Vite + React + TypeScript, hash routing, a fleet board, a reconciliation view and a per-vehicle route map on MapLibre, all reading live data through the dev proxy. 107 unit tests. Stops/trips tables (3d) and charts (3e) remain |
 | 5 | NL query layer | Not started |
 
 Phase 2's slices: **1** durable offline outbox · **2** background location via a foreground
@@ -103,7 +104,7 @@ is importable from both services — `api/internal/wire/` would have been privat
 | API | Go, chi, pgx | Standard library first; no framework |
 | Database | PostgreSQL 17, plain | A well-indexed `positions` table holds millions of rows at this scale. Timescale is a later ADR, not a day-one dependency |
 | Ingestion | HTTP → buffered channel → batch writer | A real backpressure decision that can be explained line by line. A broker here would be resume-driven |
-| Web | Vite, React, TypeScript, TanStack Query | Slice 3a. A dev proxy removes CORS without touching the Go service, and polling beats a push channel when the device only uploads every 30 s — ADR-009. MapLibre GL and Recharts arrive with the slices that need them |
+| Web | Vite, React, TypeScript, TanStack Query, MapLibre GL | Slices 3a-3c. A dev proxy removes CORS without touching the Go service, and polling beats a push channel when the device only uploads every 30 s — ADR-009. Routing is ~40 hand-rolled lines rather than a dependency — ADR-010. Map tiles are OpenStreetMap raster with no API key — ADR-011. MapLibre is lazy-loaded; statically imported it quadruples the initial bundle. Recharts arrives with slice 3e |
 | E2E | Maestro | YAML flows, minimal setup, and it runs natively on Windows against a USB device — no WSL2. Running it on a CI emulator is planned, not done |
 
 ## Prerequisites
@@ -268,7 +269,7 @@ is a known defect waiting for a reason to matter.
 
 | | |
 |---|---|
-| **Dashboard: map, reconciliation view, charts** | Phase 4, slices 3b–3e. Slice 3a is built — the fleet board. The reconciliation view's endpoint already exists; MapLibre GL and Recharts are not installed yet, deliberately, so each arrives with the slice that needs it |
+| **Dashboard: stops/trips tables, charts** | Phase 4, slices 3d–3e. 3a–3c are built — fleet board, reconciliation view, route map. Recharts is not installed yet, deliberately, so it arrives with the slice that needs it. There is also no vehicle switcher on the map screen: reaching another vehicle means going back to the board |
 | **Dashboard authentication** | None. It is local-only and must stay that way until there is one. A shared bearer token lands with TLS, not before — see ADR-009 |
 | **Derivation in production** | Scheduled in-process locally (`DERIVE_INTERVAL_MS=60000`), which is **not** the production answer: every API replica would duplicate the work. An external scheduler does not exist yet |
 | **NL query layer** | Phase 5. Tool calling over this API, with an eval suite |
@@ -329,7 +330,8 @@ is a known defect waiting for a reason to matter.
 - [`docs/adr/`](docs/adr/) — architecture decision records. 001-004 cover the server, 005
   the mobile outbox and its delivery guarantees, 006 the Android/Expo accommodations, 007
   client-side arrival detection, 008 the battery measurements behind slice 2d, 009 how the
-  dashboard reads the system
+  dashboard reads the system, 010 its hand-rolled hash routing, 011 its map tiles and what
+  they leak
 - [`docs/BUILD_LOG.md`](docs/BUILD_LOG.md) — per-session notes on what was delegated to
   Claude Code, what it got wrong, and what was corrected by hand. Currently behind: the
   newest entry is 2026-09-18
