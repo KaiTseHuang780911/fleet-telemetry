@@ -102,7 +102,7 @@ function VehicleRow({
   return (
     <tr data-testid={`vehicle-row-${vehicle.id}`}>
       <td>
-        <span className={`dot dot-${freshness}`} title={freshness} />
+        <span className={`freshness-dot freshness-dot-${freshness}`} title={freshness} />
         <span className="label">{vehicle.label}</span>
       </td>
       <td className={`age age-${freshness}`}>{formatAge(vehicle.last_reported_at, now)}</td>

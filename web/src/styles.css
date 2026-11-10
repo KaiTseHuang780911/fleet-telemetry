@@ -107,7 +107,13 @@ td {
   color: var(--muted);
 }
 
-.dot {
+/* Named freshness-dot, not dot, and deliberately so. A plain ".dot" is hit by
+   ad-blocker cosmetic filter lists — generic enough that the rules meant for
+   carousel dots and ad markers apply here, with no site-specific rule to
+   override them on localhost. The symptom was the indicator rendering out of
+   flow, above the label instead of beside it, in a browser with an extension
+   installed and correctly in incognito. Do not shorten this name. */
+.freshness-dot {
   display: inline-block;
   width: 8px;
   height: 8px;
@@ -116,10 +122,10 @@ td {
   vertical-align: middle;
 }
 
-.dot-live { background: var(--live); }
-.dot-recent { background: var(--recent); }
-.dot-stale { background: var(--stale); }
-.dot-silent { background: var(--silent); }
+.freshness-dot-live { background: var(--live); }
+.freshness-dot-recent { background: var(--recent); }
+.freshness-dot-stale { background: var(--stale); }
+.freshness-dot-silent { background: var(--silent); }
 
 .age-stale { color: var(--stale); }
 .age-silent { color: var(--silent); }
