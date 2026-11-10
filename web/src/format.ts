@@ -107,3 +107,23 @@ export function formatBattery(batteryPct: number | undefined): string {
   }
   return `${batteryPct}%`;
 }
+
+/**
+ * An absolute local timestamp: "2026-10-20 15:44:44".
+ *
+ * Local rather than UTC, because every question this dashboard answers is
+ * about when something happened where the vehicle was. Formatted by hand
+ * rather than with toLocaleString, which varies by the viewer's locale and
+ * would make the column width jump between machines.
+ */
+export function formatTimestamp(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) {
+    return 'unknown';
+  }
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return (
+    `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
+    `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+  );
+}

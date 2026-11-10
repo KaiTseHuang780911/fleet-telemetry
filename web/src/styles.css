@@ -157,3 +157,159 @@ footer p {
   color: var(--muted);
   font-size: 12px;
 }
+
+/* ---- navigation ---------------------------------------------------------- */
+
+nav {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 28px;
+  border-bottom: 1px solid var(--line);
+}
+
+.nav-link {
+  padding: 8px 14px;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 500;
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+
+.nav-link:hover {
+  color: var(--text);
+}
+
+.nav-link-active {
+  color: var(--text);
+  border-bottom-color: var(--live);
+}
+
+/* ---- window picker ------------------------------------------------------- */
+
+.window-picker {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+
+.chip {
+  padding: 6px 12px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.chip:hover {
+  color: var(--text);
+}
+
+.chip-active {
+  color: var(--bg);
+  background: var(--text);
+  border-color: var(--text);
+}
+
+/* ---- summary cards ------------------------------------------------------- */
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.card {
+  padding: 12px 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.card-good { border-color: rgba(53, 196, 107, 0.4); }
+.card-warn { border-color: rgba(217, 169, 58, 0.4); }
+
+.card-value {
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.card-label {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* ---- sections and tables ------------------------------------------------- */
+
+section {
+  margin-top: 32px;
+}
+
+h2 {
+  margin: 0 0 4px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.count {
+  margin-left: 6px;
+  padding: 1px 7px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+.caption,
+.note {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 12px;
+  max-width: 68ch;
+}
+
+.note {
+  margin-bottom: 8px;
+}
+
+.note strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.num,
+.stamp {
+  font-family: ui-monospace, "Cascadia Mono", Menlo, monospace;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stamp {
+  color: var(--muted);
+}
+
+/* An unclosed stop. Deliberately loud: a stop open for weeks is a real bug in
+   the derivation, not a display quirk, and the screen's job is to show it. */
+.open-stop {
+  color: var(--stale);
+  font-weight: 500;
+}
+
+.warn-banner {
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  color: var(--recent);
+  background: rgba(217, 169, 58, 0.08);
+  border: 1px solid rgba(217, 169, 58, 0.3);
+  border-radius: 8px;
+  font-size: 13px;
+}

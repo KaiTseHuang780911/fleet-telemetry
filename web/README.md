@@ -2,15 +2,46 @@
 
 Vite + React + TypeScript. Reads the Go API; writes nothing.
 
-**Slice 3a is built:** a fleet board listing every vehicle with its newest position,
-polled. Deliberately the dullest possible first screen — its job was to prove the whole
-path works (proxy, fetch wrapper, hand-written types, polling) with nothing else in the
-frame that could be the thing that broke.
+**Built so far:**
 
-The four decisions behind it are
-[ADR-009](../docs/adr/009-dashboard-read-path.md): a dev proxy instead of CORS, polling
-instead of SSE, no authentication while it stays local, and a 60-second derivation
-interval.
+- **3a, the fleet board** — every vehicle with its newest position, polled. Deliberately
+  the dullest possible first screen; its job was to prove the whole path works (proxy,
+  fetch wrapper, hand-written types, polling) with nothing else in the frame that could be
+  the thing that broke.
+- **3b, reconciliation** — how far apart the device's own stop detector and the server's
+  derivation are, over a selectable window. Does not poll: history does not change while
+  you look at it.
+
+The decisions behind them are [ADR-009](../docs/adr/009-dashboard-read-path.md) — dev
+proxy instead of CORS, polling instead of SSE, no authentication while it stays local, a
+60-second derivation interval — and [ADR-010](../docs/adr/010-dashboard-navigation.md),
+hand-rolled hash routing instead of a router dependency.
+
+## What the reconciliation screen is for
+
+ADR-002 runs two stop detectors and makes neither the authority: the phone decides it has
+stopped using its own dwell logic, and the server derives stops independently from the raw
+position stream. This screen is the evidence for how far apart they are, which is the only
+thing that can tune either — CLAUDE.md lists both thresholds as untuned guesses.
+
+Two things on it are deliberate and easy to undo by accident:
+
+**It defaults to all history, not the API's 24 hours.** The window is a measurement
+corpus, not a live view. A 24-hour default renders an empty screen any time the phone did
+not report that day, which looks exactly like reconciliation being broken.
+
+**It computes a mean _signed_ delta, which the API does not expose.** `/v1/reconciliation`
+reports `avg(abs(delta_seconds))`, and that number cannot tell scatter from bias. The
+detail endpoint returns the signed per-pair deltas, so the screen averages them itself.
+Measured 2026-11-10: mean |Δt| 21.4 s against mean signed Δt **+20.3 s** over 68 pairs, 51
+positive to 2 negative — the device declares arrival about twenty seconds later than the
+server derives it, almost every time. That is a miscalibrated threshold, not noisy data,
+and the absolute mean alone would never have said so.
+
+Open stops render their running duration at full size rather than being skipped or rounded.
+That is not a display quirk to tidy up: a stop the vehicle never leaves stays open forever,
+overlaps every later window, and so returns from every query. Three are open as of
+2026-11-10, the oldest since September. Making that visible is most of the point.
 
 ## Running it
 
@@ -29,14 +60,21 @@ therefore `@types/node`.
 
 ```
 src/
-  main.tsx            QueryClient defaults — the poll interval lives here
-  App.tsx             the fleet board
-  format.ts           pure display helpers, tested
-  styles.css          plain CSS, no framework
+  main.tsx                     QueryClient defaults — the poll interval lives here
+  App.tsx                      shell: nav plus whichever screen the hash names
+  Nav.tsx                      plain anchors with hash hrefs
+  routes.ts                    hash routing — parseHash, hrefFor, useRoute
+  format.ts                    pure display helpers, tested
+  styles.css                   plain CSS, no framework
   api/
-    types.ts          hand-written wire types mirroring the Go json tags
-    client.ts         fetch wrapper: relative URLs, typed errors
-    queries.ts        TanStack Query hooks
+    types.ts                   hand-written wire types mirroring the Go json tags
+    client.ts                  fetch wrapper: relative URLs, typed errors
+    queries.ts                 TanStack Query hooks
+  fleet/
+    Fleet.tsx                  the fleet board
+  reconciliation/
+    Reconciliation.tsx         the agreement screen
+    stops.ts                   pure: windows, durations, signed mean, sort order
 ```
 
 ## Two things to know before editing
@@ -64,12 +102,16 @@ mistyped here on day one passes every test in the repo.
 ```bash
 npm run typecheck   # tsc --noEmit, strict + noUncheckedIndexedAccess
 npm run lint        # ESLint, type-aware, --max-warnings 0
-npm test            # vitest
+npm test            # vitest — 78 tests
 npm run build       # typecheck then a production build
 ```
 
 All four also run from the repo root as `web:typecheck`, `web:lint`, `test:web` and
 `web:build`, and the root `npm test` and `npm run lint` include them.
+
+Vitest defaults to the `node` environment, so the pure tests do not pay jsdom's startup
+cost. The component tests opt in per file with `// @vitest-environment jsdom` on the first
+line. `@testing-library/react` and `jsdom` are dev dependencies for exactly that.
 
 TypeScript runs under the same flags as `/mobile` — `strict` plus
 `noUncheckedIndexedAccess` — so both halves of the TypeScript in this repo answer to one
@@ -81,6 +123,9 @@ standard. ESLint is 10.x here against 9.x in `/mobile`; type-aware rules are sco
 MapLibre GL and Recharts are in the project's fixed stack but **not installed**. They
 arrive with the slices that use them, so that each dependency lands in a commit whose
 message can explain it.
+
+There is no vehicle screen yet — `#/vehicle/<id>` parses and is covered by tests, but
+falls back to the fleet board until slice 3c fills it in.
 
 No authentication. This is local-only and must stay that way until there is some — the
 data is weeks of one person's real movement history.

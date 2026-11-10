@@ -6,6 +6,7 @@ import {
   formatBattery,
   formatCoords,
   formatSpeed,
+  formatTimestamp,
   freshnessOf,
 } from './format';
 
@@ -104,5 +105,23 @@ describe('the remaining optional sensor fields', () => {
 describe('formatCoords', () => {
   it('rounds to about a metre, which is already finer than GPS', () => {
     expect(formatCoords(49.0591496, -122.7808977)).toBe('49.05915, -122.78090');
+  });
+});
+
+describe('formatTimestamp', () => {
+  it('renders a fixed-width local timestamp', () => {
+    // Built from local components so the assertion holds in any timezone —
+    // the function renders local time, so a UTC literal would not.
+    const local = new Date(2026, 9, 20, 15, 44, 44);
+    expect(formatTimestamp(local.toISOString())).toBe('2026-10-20 15:44:44');
+  });
+
+  it('zero-pads every field so columns line up', () => {
+    const local = new Date(2026, 0, 2, 3, 4, 5);
+    expect(formatTimestamp(local.toISOString())).toBe('2026-01-02 03:04:05');
+  });
+
+  it('says so rather than rendering NaN for an unparseable timestamp', () => {
+    expect(formatTimestamp('not a date')).toBe('unknown');
   });
 });

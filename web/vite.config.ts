@@ -36,9 +36,10 @@ export default defineConfig({
   },
 
   test: {
-    // The only tests here exercise the fetch wrapper, which Node 20+ provides
-    // natively. A jsdom environment would be a dependency bought for nothing
-    // until there are component tests to run in it.
+    // Most tests here are pure functions and the fetch wrapper, which Node
+    // 20+ provides natively, so `node` stays the default and they do not pay
+    // jsdom's startup cost. The component tests opt in per file with a
+    // `// @vitest-environment jsdom` docblock on their first line.
     environment: 'node',
     include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
   },

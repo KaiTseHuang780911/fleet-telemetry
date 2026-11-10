@@ -278,9 +278,23 @@ bytecode, process start time, signing certificate.
 - Device auto-registration is a development convenience, not authentication.
 - A crash between `202` and the server-side flush loses buffered readings. See ADR-003.
 - A stop the vehicle arrives at and never leaves stays open forever, and nothing notices.
-  One derived row has been open since **2026-09-17 14:47:07** (not 09-20, as this file said
-  until 2026-10-31). Because an open stop overlaps every later window, it comes back from
-  *every* query. Real, visible in production data, unhandled.
+  Because an open stop overlaps every later window, it comes back from *every* query. Real,
+  visible in production data, unhandled — and now visible on the reconciliation screen,
+  which renders an open stop's running duration at full size rather than hiding it.
+  Measured against live data **2026-11-10**: **three** stops are open, not one.
+
+  | source | arrived | open for |
+  |---|---|---|
+  | client | 2026-09-20 20:27:06 -07:00 | 50d |
+  | client | 2026-10-31 21:14:11 -07:00 | 9d |
+  | derived | 2026-10-31 21:19:14 -07:00 | 9d |
+
+  This supersedes the claim that one *derived* row had been open since
+  **2026-09-17 14:47:07**, which was true when written and is not now: that stop closed at
+  2026-09-18 14:16:44, on both the client and derived sides. That makes three successive
+  corrections to this entry — 09-20, then 09-17, now back to 09-20 for a different row and
+  a different source. **Re-read it from the API before quoting it**; the reconciliation
+  screen shows the current answer.
 - **A long silence that ends where it began absorbs the gap into the stop.** `foldFix`
   already closes a stop at the last fix seen *inside* the radius rather than at the
   departing fix, so a coverage gap cannot stretch a stop the vehicle drives away from. It
@@ -307,8 +321,16 @@ bytecode, process start time, signing certificate.
   because every API replica running derivation duplicates the work, and no external
   scheduler exists yet. Before 2026-11-05 this was unset everywhere, which is how
   reconciliation fell six weeks behind without anything looking wrong. See ADR-009.
-- Detection thresholds (90 s dwell, 50 m radius) remain guesses, though now with
-  reconciliation data to tune against rather than nothing.
+- Detection thresholds (90 s dwell, 50 m radius) remain guesses — but as of **2026-11-10**
+  there is a number to tune them against, surfaced by the reconciliation screen.
+  Over the 68 matched pairs, mean **|Δt| is 21.4 s** and the mean **signed Δt is +20.3 s**,
+  with **51 pairs positive against 2 negative**. The signed mean being 95 % of the absolute
+  mean means this is systematic bias, not scatter: the device declares arrival roughly
+  twenty seconds *later* than the server derives it, almost every time. The API's
+  `/v1/reconciliation` reports only `avg(abs(delta_seconds))`, which cannot distinguish the
+  two cases; `/v1/reconciliation/matches` returns the signed per-pair deltas and the
+  dashboard averages them. Cause not yet investigated — the sign convention is
+  `client.arrived_at - derived.arrived_at`, set in `api/internal/derive/reconcile.go`.
 - **Local history covers 7 days; anything older is server-only.** The route screen reads
   `positions_local` first and the server second, so the last week works offline and
   instantly. Older windows are fetched every time they are selected, held in React state
