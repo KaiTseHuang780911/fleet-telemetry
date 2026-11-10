@@ -1,7 +1,14 @@
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 
 import { apiGet, windowParams, type TimeWindow } from './client';
-import type { FleetVehicle, ReconciliationDetail, ReconciliationSummary } from './types';
+import type {
+  ActiveDay,
+  FleetVehicle,
+  PositionPage,
+  ReconciliationDetail,
+  ReconciliationSummary,
+  StopEvent,
+} from './types';
 
 /**
  * Query keys in one place so a later mutation or manual invalidation cannot
@@ -20,6 +27,11 @@ export const queryKeys = {
     ['reconciliation', 'summary', w.from.toISOString(), w.to.toISOString()] as const,
   reconciliationDetail: (w: TimeWindow) =>
     ['reconciliation', 'detail', w.from.toISOString(), w.to.toISOString()] as const,
+  vehicleDays: (id: string, tz: string) => ['vehicle', id, 'days', tz] as const,
+  vehiclePositions: (id: string, w: TimeWindow) =>
+    ['vehicle', id, 'positions', w.from.toISOString(), w.to.toISOString()] as const,
+  vehicleStops: (id: string, w: TimeWindow) =>
+    ['vehicle', id, 'stops', w.from.toISOString(), w.to.toISOString()] as const,
 } as const;
 
 /**
@@ -83,6 +95,72 @@ export function useReconciliationDetail(
     queryKey: queryKeys.reconciliationDetail(timeWindow),
     queryFn: () =>
       apiGet<ReconciliationDetail>('/reconciliation/matches', windowParams(timeWindow)),
+    ...historyQueryOptions,
+  });
+}
+
+/**
+ * The days this vehicle has any fixes on, newest first.
+ *
+ * `tz` decides where the day boundaries fall, and it must be the same zone the
+ * caller then does its own date arithmetic in — see dayKeyOf in
+ * vehicle/route.ts for the trap in the value that comes back.
+ */
+export function useVehicleDays(
+  vehicleId: string,
+  tz: string,
+): UseQueryResult<ActiveDay[], Error> {
+  return useQuery({
+    queryKey: queryKeys.vehicleDays(vehicleId, tz),
+    queryFn: () => apiGet<ActiveDay[]>(`/vehicles/${encodeURIComponent(vehicleId)}/days`, { tz }),
+    ...historyQueryOptions,
+  });
+}
+
+/**
+ * Every fix in a window, capped server-side at 5000 with `truncated` set.
+ *
+ * `enabled` exists because the window is derived from the day list, which
+ * arrives one request later. Without it, every page load fires a throwaway
+ * request for a placeholder window before the real one is known.
+ */
+export function useVehiclePositions(
+  vehicleId: string,
+  timeWindow: TimeWindow,
+  enabled: boolean,
+): UseQueryResult<PositionPage, Error> {
+  return useQuery({
+    enabled,
+    queryKey: queryKeys.vehiclePositions(vehicleId, timeWindow),
+    queryFn: () =>
+      apiGet<PositionPage>(
+        `/vehicles/${encodeURIComponent(vehicleId)}/positions`,
+        windowParams(timeWindow),
+      ),
+    ...historyQueryOptions,
+  });
+}
+
+/**
+ * Stops overlapping a window, from both detectors.
+ *
+ * Overlapping, not contained: a stop that began yesterday and is still open
+ * comes back from today's query too. That is the server's semantics and the
+ * map shows it rather than filtering it out.
+ */
+export function useVehicleStops(
+  vehicleId: string,
+  timeWindow: TimeWindow,
+  enabled: boolean,
+): UseQueryResult<StopEvent[], Error> {
+  return useQuery({
+    enabled,
+    queryKey: queryKeys.vehicleStops(vehicleId, timeWindow),
+    queryFn: () =>
+      apiGet<StopEvent[]>(
+        `/vehicles/${encodeURIComponent(vehicleId)}/stops`,
+        windowParams(timeWindow),
+      ),
     ...historyQueryOptions,
   });
 }

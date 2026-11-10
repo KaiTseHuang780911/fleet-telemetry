@@ -114,13 +114,30 @@ Phase 3 hardening has started ahead of 2f closing: ESLint is in and wired into
 device, but **are not on CI** — that job is designed and undecided. Sentry is not started.
 Phase 5 (NL query) is untouched.
 
-**Phase 4 has started. Slice 3a is done** (2026-11-05): `/web` is a real Vite + React +
-TypeScript app, and the fleet board reads live data through the dev proxy. 38 unit tests.
-The four decisions behind it are ADR-009 — dev proxy over CORS, polling over push, no auth
-while local, and `DERIVE_INTERVAL_MS=60000`. Two endpoints landed with it:
-`GET /v1/fleet/latest` (every vehicle plus its newest position, one query) and
-`GET /v1/reconciliation/matches` (the pairs behind the aggregate, plus the unmatched
-events on both sides).
+**Phase 4 is under way. Slices 3a, 3b and 3c are done** (3a 2026-11-05, 3b and 3c
+2026-11-10). `/web` is a real Vite + React + TypeScript app with **107 tests** across
+eight files, three screens and hash routing. Remaining: **3d** stops and trips tables,
+**3e** charts (Recharts, deliberately not installed yet).
+
+- **3a, the fleet board.** Every vehicle with its newest position, polled. Two endpoints
+  landed with it: `GET /v1/fleet/latest` (one query, not N+1) and
+  `GET /v1/reconciliation/matches`.
+- **3b, reconciliation.** The pairs behind the aggregate and the unmatched stops on both
+  sides. Does not poll. Defaults to **all history**, not the API's 24 hours, because a
+  measurement corpus with a one-day default reads as broken whenever the phone was quiet.
+- **3c, the vehicle route map.** One vehicle, one day, MapLibre, with both detectors'
+  stops as coloured pins and a day picker. The day is in the URL.
+
+Decisions: **ADR-009** (dev proxy over CORS, polling over push, no auth while local,
+`DERIVE_INTERVAL_MS=60000`), **ADR-010** (hand-rolled hash routing, ~40 lines, over a
+router dependency — and hash over History API so hosting stays unconstrained), **ADR-011**
+(OpenStreetMap raster tiles, no API key).
+
+**MapLibre is lazy-loaded and must stay that way.** It is ~1 MB raw / 290 kB gzipped, by
+far the largest thing in `/web`. Imported statically it took the initial bundle from
+82 kB gzipped to **374 kB**, paid by every visitor to two screens that have no map.
+`React.lazy` in `vehicle/Vehicle.tsx` puts it back to ~84 kB. A plain static import is a
+4x regression that nothing will warn you about except the build's chunk-size notice.
 
 The mobile app is at `/mobile`: Expo SDK 57, RN 0.86, TypeScript strict plus
 `noUncheckedIndexedAccess`. **241 unit tests across 16 files.** Slice 1 is the durable
@@ -145,7 +162,13 @@ build; **007** client-side arrival detection; **008** the battery measurements b
   those backwards type-checks cleanly and fails in a browser. Change a Go `json` tag and
   that Go test fails naming the TypeScript file.
 - The contract test catches Go-side changes only. It does **not** verify the TypeScript
-  is right; a field mistyped on day one passes everything.
+  is right; a field mistyped on day one passes everything. The sharpest example is one the
+  contract test *cannot* catch, because the key is present and the type is right:
+  **`ActiveDay.day` is a naive local date wearing a `Z`.** The server builds it with
+  `date_trunc('day', recorded_at AT TIME ZONE $tz)`, which carries no zone, and it is
+  serialised as though it were UTC. `new Date(day)` then formatting locally renders the
+  *previous* day anywhere west of UTC, and draws the wrong day's route. Read it as text —
+  `dayKeyOf` in `web/src/vehicle/route.ts` does, and says why.
 - ESLint is 10.x here against 9.x in `/mobile`, and type-checked rules are scoped to
   `**/*.ts(x)` — applied to every file they fail to load, because `eslint.config.js`
   itself is not in a tsconfig project.
@@ -331,6 +354,9 @@ bytecode, process start time, signing certificate.
   two cases; `/v1/reconciliation/matches` returns the signed per-pair deltas and the
   dashboard averages them. Cause not yet investigated — the sign convention is
   `client.arrived_at - derived.arrived_at`, set in `api/internal/derive/reconcile.go`.
+- The dashboard's vehicle screen is reachable only through a fleet-board link. There is no
+  vehicle switcher on the screen itself, so changing vehicle means going back to the board.
+  Harmless with one vehicle; the first thing to notice with ten.
 - **Local history covers 7 days; anything older is server-only.** The route screen reads
   `positions_local` first and the server second, so the last week works offline and
   instantly. Older windows are fetched every time they are selected, held in React state
@@ -344,6 +370,15 @@ bytecode, process start time, signing certificate.
   "1 of N" line appears whenever more than one exists — so it no longer shows an arbitrary
   vehicle silently, which is how a wiped device id once left the screen displaying the old
   vehicle's empty window. What remains is that you cannot choose a *different* one.
+- **The map's tile requests leak which areas are viewed.** Coordinates are never sent —
+  tiles are fetched as `/{z}/{x}/{y}.png` from `tile.openstreetmap.org` — but only tiles
+  covering the viewport are requested, so at route-legible zooms the pattern outlines the
+  viewed area to roughly 150 m at z16 and 40 m at z18, alongside the IP and a `Referer`.
+  Since the only areas viewed are ones the routes cover, that is a coarse echo of the
+  route. Every hosted tile provider has this property and a keyed one is worse, not
+  better — it ties the requests to an identified account. `fitBounds` caps at `maxZoom: 15`
+  partly for this. Self-hosting tiles is the only real fix and is disproportionate here.
+  See ADR-011.
 - Quarantined rows accumulate in `outbox_dead` and nothing drains or reports them.
 - The outbox size cap (50,000) has never been reached, so the drop path is the
   least-exercised branch in the queue.

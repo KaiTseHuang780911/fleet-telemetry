@@ -95,7 +95,22 @@ export interface PositionPage {
 
 /** GET /v1/vehicles/{id}/days */
 export interface ActiveDay {
-  /** Midnight of that day in the zone the request asked for. */
+  /**
+   * Midnight of that day in the zone `?tz=` asked for — **and the `Z` on it is
+   * not earned.**
+   *
+   * The server computes this as `date_trunc('day', recorded_at AT TIME ZONE
+   * $tz)`, which yields a *naive* local timestamp with no zone, and it reaches
+   * the wire stamped `Z` anyway. Verified live 2026-11-10: with
+   * `tz=America/Vancouver` the day labelled `2026-11-01T00:00:00Z` holds fixes
+   * beginning `2026-11-01T00:02:16-07:00`.
+   *
+   * So `new Date(day)` then formatting locally renders the day *before* it,
+   * anywhere west of UTC. Read it as text — `dayKeyOf` in
+   * `vehicle/route.ts` does — never as an instant.
+   *
+   * `first` and `last` below are ordinary instants and have no such problem.
+   */
   day: Timestamp;
   fixes: number;
   first: Timestamp;

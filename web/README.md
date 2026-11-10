@@ -11,11 +11,14 @@ Vite + React + TypeScript. Reads the Go API; writes nothing.
 - **3b, reconciliation** — how far apart the device's own stop detector and the server's
   derivation are, over a selectable window. Does not poll: history does not change while
   you look at it.
+- **3c, the vehicle route map** — one vehicle, one day, on a MapLibre map, with its stops
+  from both detectors and a day picker. The day lives in the URL.
 
 The decisions behind them are [ADR-009](../docs/adr/009-dashboard-read-path.md) — dev
 proxy instead of CORS, polling instead of SSE, no authentication while it stays local, a
-60-second derivation interval — and [ADR-010](../docs/adr/010-dashboard-navigation.md),
-hand-rolled hash routing instead of a router dependency.
+60-second derivation interval — [ADR-010](../docs/adr/010-dashboard-navigation.md),
+hand-rolled hash routing instead of a router dependency, and
+[ADR-011](../docs/adr/011-map-tiles.md), OpenStreetMap raster tiles with no API key.
 
 ## What the reconciliation screen is for
 
@@ -75,6 +78,10 @@ src/
   reconciliation/
     Reconciliation.tsx         the agreement screen
     stops.ts                   pure: windows, durations, signed mean, sort order
+  vehicle/
+    Vehicle.tsx                day picker, summary, stop list
+    RouteMap.tsx               MapLibre — the only imperative component here
+    route.ts                   pure: day keys, windows, GeoJSON, bounds, distance
 ```
 
 ## Two things to know before editing
@@ -93,6 +100,13 @@ when empty, which is the subtlety worth internalising:
 | `*T` with `json:"f,omitempty"` | key **absent** when nil | `f?: T` |
 | `*T` with `json:"f"` | key present, value `null` | `f: T \| null` |
 
+One more wire subtlety the contract test cannot catch, because the key is present and the
+type is right: **`ActiveDay.day` is a naive local date wearing a `Z`.** The server builds
+it with `date_trunc('day', recorded_at AT TIME ZONE $tz)`, which has no zone, and it is
+serialised as if it were UTC. Parse it as an instant and format it locally and you render
+the previous day anywhere west of UTC — and draw the wrong day's route. `dayKeyOf` reads
+it as text for exactly this reason.
+
 Getting those backwards type-checks cleanly and fails at runtime. Note the limit: that
 test catches Go-side changes only. It does not verify this file is correct — a field
 mistyped here on day one passes every test in the repo.
@@ -102,7 +116,7 @@ mistyped here on day one passes every test in the repo.
 ```bash
 npm run typecheck   # tsc --noEmit, strict + noUncheckedIndexedAccess
 npm run lint        # ESLint, type-aware, --max-warnings 0
-npm test            # vitest — 78 tests
+npm test            # vitest — 107 tests
 npm run build       # typecheck then a production build
 ```
 
@@ -120,12 +134,11 @@ standard. ESLint is 10.x here against 9.x in `/mobile`; type-aware rules are sco
 
 ## Not here yet
 
-MapLibre GL and Recharts are in the project's fixed stack but **not installed**. They
-arrive with the slices that use them, so that each dependency lands in a commit whose
-message can explain it.
+Recharts is in the project's fixed stack but **not installed**. It arrives with slice 3e,
+so that the dependency lands in a commit whose message can explain it.
 
-There is no vehicle screen yet — `#/vehicle/<id>` parses and is covered by tests, but
-falls back to the fleet board until slice 3c fills it in.
+No vehicle *selector* on the map screen beyond the fleet board's links, no trips layer,
+and no charts.
 
 No authentication. This is local-only and must stay that way until there is some — the
 data is weeks of one person's real movement history.

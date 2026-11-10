@@ -1,4 +1,5 @@
 import { useFleetLatest } from '../api/queries';
+import { hrefFor } from '../routes';
 import type { FleetVehicle } from '../api/types';
 import {
   formatAccuracy,
@@ -103,7 +104,11 @@ function VehicleRow({
     <tr data-testid={`vehicle-row-${vehicle.id}`}>
       <td>
         <span className={`freshness-dot freshness-dot-${freshness}`} title={freshness} />
-        <span className="label">{vehicle.label}</span>
+        {/* A link, not a row click handler: the vehicle screen has a real URL,
+            so this should be copyable and middle-clickable like any link. */}
+        <a className="label" href={hrefFor({ name: 'vehicle', vehicleId: vehicle.id, day: null })}>
+          {vehicle.label}
+        </a>
       </td>
       <td className={`age age-${freshness}`}>{formatAge(vehicle.last_reported_at, now)}</td>
 

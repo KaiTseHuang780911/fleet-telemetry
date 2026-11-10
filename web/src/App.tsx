@@ -1,6 +1,7 @@
 import { Fleet } from './fleet/Fleet';
 import { Nav } from './Nav';
 import { Reconciliation } from './reconciliation/Reconciliation';
+import { Vehicle } from './vehicle/Vehicle';
 import { useRoute, type Route } from './routes';
 
 /**
@@ -24,9 +25,6 @@ function screenFor(route: Route): React.JSX.Element {
     case 'reconciliation':
       return <Reconciliation />;
     case 'vehicle':
-      // The vehicle screen arrives in slice 3c. Nothing links here yet, so
-      // this is reachable only by typing the hash, and it lands on the board
-      // like any other unrecognised route.
-      return <Fleet />;
+      return <Vehicle vehicleId={route.vehicleId} day={route.day} />;
   }
 }
