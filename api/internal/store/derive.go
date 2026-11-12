@@ -10,11 +10,17 @@ import (
 )
 
 // Sample is one position reduced to what derivation actually needs.
+//
+// SpeedMPS and AccuracyM are nil when the device did not report them, which is
+// genuinely different from zero — a nil accuracy is "unknown", not "perfect".
+// Both are input gates for stop detection rather than outputs; see
+// derive.Config and ADR-012.
 type Sample struct {
 	RecordedAt time.Time
 	Lat        float64
 	Lon        float64
 	SpeedMPS   *float32
+	AccuracyM  *float32
 }
 
 // StopEventMatch records that a client-reported stop and a server-derived stop
@@ -63,7 +69,7 @@ func (s *Store) VehiclesWithPositionsIn(ctx context.Context, from, to time.Time)
 // exactly why derivation recomputes a window instead of streaming.
 func (s *Store) SamplesForDerivation(ctx context.Context, vehicleID uuid.UUID, from, to time.Time) ([]Sample, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT recorded_at, lat, lon, speed_mps
+		SELECT recorded_at, lat, lon, speed_mps, accuracy_m
 		  FROM positions
 		 WHERE vehicle_id = $1
 		   AND recorded_at >= $2 AND recorded_at < $3
@@ -77,7 +83,7 @@ func (s *Store) SamplesForDerivation(ctx context.Context, vehicleID uuid.UUID, f
 	out := make([]Sample, 0)
 	for rows.Next() {
 		var sm Sample
-		if err := rows.Scan(&sm.RecordedAt, &sm.Lat, &sm.Lon, &sm.SpeedMPS); err != nil {
+		if err := rows.Scan(&sm.RecordedAt, &sm.Lat, &sm.Lon, &sm.SpeedMPS, &sm.AccuracyM); err != nil {
 			return nil, fmt.Errorf("scan sample: %w", err)
 		}
 		out = append(out, sm)

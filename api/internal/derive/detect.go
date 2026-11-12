@@ -51,9 +51,38 @@ type Config struct {
 	// a server-derived stop may be while still being considered the same event.
 	MatchMaxTimeDelta time.Duration
 	MatchMaxDistance  float64
+
+	// StillSpeedMps: at or below this speed a sample counts as stationary, and
+	// only a stationary sample may anchor a stop.
+	//
+	// This exists because its absence was measured. Without it the anchor was
+	// whichever sample first fell within StopRadiusM of the parking spot —
+	// including one taken while still decelerating — so arrived_at could be
+	// stamped on a fix recorded at 11.1 m/s (40 km/h). The device, which has
+	// always had this gate, waited for the vehicle to actually stop, and the
+	// two sources therefore disagreed by +20.3 s on average over 68 pairs with
+	// 51 of 53 non-zero deltas pointing the same way. See ADR-012.
+	StillSpeedMps float64
+
+	// MaxAccuracyM: samples with a worse reported accuracy are ignored by stop
+	// detection entirely.
+	//
+	// A fix accurate to 373 m — the worst in the corpus — cannot distinguish
+	// "parked" from "moved three blocks", so feeding it to a 50 m radius test
+	// produces confident nonsense in both directions. Dropping it costs little:
+	// 5.1 % of samples, and a stop is defined by minutes while fixes arrive
+	// seconds apart.
+	MaxAccuracyM float64
 }
 
 // DefaultConfig returns the starting thresholds. See Config for the reasoning.
+//
+// StopRadiusM, StopMinDuration, StillSpeedMps and MaxAccuracyM deliberately
+// equal the device's own thresholds in mobile/src/stops/detect.ts. The point of
+// running two detectors is comparing how they cluster the same evidence, so any
+// difference in what counts as usable evidence manufactures disagreement that
+// says nothing about either detector's quality. That is not hypothetical: these
+// four matching is what ADR-012 is about.
 func DefaultConfig() Config {
 	return Config{
 		StopRadiusM:       50,
@@ -61,6 +90,8 @@ func DefaultConfig() Config {
 		TripGapDuration:   10 * time.Minute,
 		MatchMaxTimeDelta: 120 * time.Second,
 		MatchMaxDistance:  100,
+		StillSpeedMps:     1,
+		MaxAccuracyM:      50,
 	}
 }
 
@@ -129,8 +160,28 @@ func Detect(vehicleID uuid.UUID, samples []store.Sample, cfg Config) Result {
 func detectStops(vehicleID uuid.UUID, samples []store.Sample, cfg Config) []store.StopEvent {
 	stops := []store.StopEvent{}
 
+	// Gate the input before clustering, not after. A sample too imprecise to
+	// place inside a 50 m radius must not influence the dwell window either,
+	// and dropping it here means every index below refers to usable evidence
+	// only — including the j < len(samples) test that decides whether a stop is
+	// still open.
+	//
+	// Trips are deliberately left reading the unfiltered stream: a low-accuracy
+	// fix still says the vehicle was somewhere, and removing it from a distance
+	// sum is a separate question from whether it can anchor a stop.
+	samples = usableForStops(samples, cfg)
+
 	i := 0
 	for i < len(samples) {
+		// Only a stationary sample may anchor a stop. Anchoring on a moving one
+		// starts the dwell window before the vehicle arrived, which both
+		// back-dates arrived_at and inflates the dwell by the time spent
+		// covering the last few dozen metres.
+		if !stationary(samples[i], cfg) {
+			i++
+			continue
+		}
+
 		anchor := samples[i]
 		j := i + 1
 		for j < len(samples) && distanceM(anchor.Lat, anchor.Lon, samples[j].Lat, samples[j].Lon) <= cfg.StopRadiusM {
@@ -172,6 +223,34 @@ func detectStops(vehicleID uuid.UUID, samples []store.Sample, cfg Config) []stor
 	}
 
 	return stops
+}
+
+// usableForStops drops samples too imprecise to take part in stop detection.
+//
+// A nil accuracy is kept. "The device did not report accuracy" is not evidence
+// of a bad fix, and rejecting it would discard every sample from a platform
+// that never reports the field — the same reasoning as the nil speed below, and
+// the same as the device applies in detect.ts.
+func usableForStops(samples []store.Sample, cfg Config) []store.Sample {
+	out := make([]store.Sample, 0, len(samples))
+	for _, s := range samples {
+		if s.AccuracyM != nil && float64(*s.AccuracyM) > cfg.MaxAccuracyM {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// stationary reports whether a sample says the vehicle was not moving.
+//
+// A nil speed counts as stationary. That looks wrong next to the rule that a
+// missing speed must never be stored as zero, but the two serve different ends:
+// storage must not invent data, whereas here the radius test is what actually
+// decides, and treating "unknown" as "moving" would stop a device that never
+// reports speed from ever recording a stop. Mirrors isStationary in detect.ts.
+func stationary(s store.Sample, cfg Config) bool {
+	return s.SpeedMPS == nil || float64(*s.SpeedMPS) <= cfg.StillSpeedMps
 }
 
 // detectTrips treats the spans between stops as movement, splitting further

@@ -55,10 +55,15 @@ export interface StopThresholds {
  * Defaults, and the reasoning behind each — all four are guesses until the
  * reconciliation table has real data to tune them against.
  *
- * `radiusM` deliberately matches the server's derivation radius. The whole
- * point of running two detectors is comparing them, and a client using a
- * different radius would manufacture disagreement that says nothing about
+ * All four deliberately match the server's `derive.DefaultConfig()`. The whole
+ * point of running two detectors is comparing them, and a client using
+ * different values would manufacture disagreement that says nothing about
  * either detector's quality.
+ *
+ * Only `radiusM` matched originally, and the other three cost real accuracy:
+ * the server had no speed or accuracy gate at all, which made it anchor stops
+ * on fixes recorded mid-arrival and put a systematic +20.3 s bias into every
+ * reconciliation figure. Keep these in step with the Go side — ADR-012.
  */
 export const DEFAULT_STOP_THRESHOLDS: StopThresholds = {
   // Below walking pace. GPS speed hovers around 0.2-0.8 m/s when stationary
@@ -66,9 +71,15 @@ export const DEFAULT_STOP_THRESHOLDS: StopThresholds = {
   stillSpeedMps: 1,
   radiusM: 50,
   // Long enough to exclude traffic lights and short queues, short enough that a
-  // real delivery stop is not missed. This is the threshold most likely to be
-  // wrong, and the one the matching pass will have the most to say about.
-  minDwellMs: 90_000,
+  // real delivery stop is not missed.
+  //
+  // 120 s rather than the 90 s this shipped with, so it matches the server's
+  // StopMinDuration. The mismatch was not a deliberate experiment: the two
+  // numbers were simply picked separately, and the gap meant any stop dwelling
+  // between 90 and 120 s was reported by the device and structurally invisible
+  // to the server, so it could never be matched however well the two agreed.
+  // Six of eighteen unmatched client stops were exactly that. See ADR-012.
+  minDwellMs: 120_000,
   maxAccuracyM: 50,
 };
 

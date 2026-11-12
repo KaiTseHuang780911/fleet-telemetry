@@ -147,7 +147,9 @@ arrival detection, 2e is the route map.
 ADRs 001-004 cover the server; **005** the mobile outbox and its delivery guarantees;
 **006** the Android/Expo accommodations — not optional reading before touching the mobile
 build; **007** client-side arrival detection; **008** the battery measurements behind 2d;
-**009** how the dashboard reads the system.
+**009** how the dashboard reads the system; **012** why both stop detectors share their
+input gates, and the +20.3 s bias that proved they must — read it before changing a
+threshold on either side.
 
 **Web notes (`/web`), read before touching it:**
 - **URLs in `src/` must stay relative** (`/api/v1/...`). The Vite proxy in
@@ -253,18 +255,21 @@ empty queue. Release SHA-1 is
 - *Slice 2, sustained.* A 45-minute drive produced 101 real fixes (7.5-352 m accuracy, up to
   19.6 m/s) through the background task and the offline queue, plus three on-device stops of
   6m18s, 2m36s and 12m32s. Four days of tracking since: **3,200+ positions, 30 client stops**.
-- *Slice 2c, reconciled.* Over all history (2026-09-16 to 11-01, 9,622 positions), derived
-  **2026-11-05**: **68 matched pairs agreeing to 21.4 s and 18.4 m on average**, worst
-  120 s / 48.4 m, with **18 client-only and 23 derived-only** out of 86 client and 91
-  derived stops.
-  Supersedes the 53-pair / 19.8 s / 19.9 m figure of 2026-10-31, which was correct for the
-  data then present — 902 positions and 19 client stops arrived afterwards. It in turn
-  superseded a 5.7 s / 8.0 m / `derived_only = 0` claim that was the mean of *three* pairs
-  from 2026-09-18, dating from when derivation had never been run across October.
-  **These numbers move every time derivation runs over new data, so quote the date and the
-  pair count or do not quote them.** The zero was once read as evidence that the 90 s dwell
-  threshold is not too conservative. It is not: the server finds 23 stops the device never
-  reported, clustered on the days with holes in the position stream.
+- *Slice 2c, reconciled.* Over all history (2026-09-16 to 11-01, 9,622 positions), re-derived
+  **2026-11-12** after ADR-012 equalised the two detectors' input gates: **75 matched pairs,
+  mean |Δt| 5.3 s and 1.2 m**, with **71 of the 75 identical in both time and place**, and
+  **11 client-only / 3 derived-only** out of 86 client and 78 derived stops.
+  Supersedes the **68 pairs / 21.4 s / 18.4 m / 18 client-only / 23 derived-only** of
+  2026-11-05, which was correct for the code then running. That measurement is what exposed
+  the bias ADR-012 fixed, so the improvement is a change of *code*, not of data — the same
+  9,622 positions produce both. Before that, a 53-pair / 19.8 s / 19.9 m figure of
+  2026-10-31, and before that a 5.7 s / 8.0 m / `derived_only = 0` claim that was the mean of
+  *three* pairs from 2026-09-18, when derivation had never been run across October.
+  **These numbers move whenever derivation runs over new data OR the detectors change, so
+  quote the date and the pair count or do not quote them.** The old `derived_only = 23` was
+  read as the server finding stops the device missed. It was not: most were the server
+  calling arrival on a still-moving vehicle, and the count fell to 3 once it stopped doing
+  that.
 - *Slice 2d, measured.* Eleven days with the sampling tiers live: drain fell from
   **5.56 %/h to 3.06 %/h** — 18 hours from full to 32.7. Holds after matching on fix rate,
   so it is not usage mix. The mechanism is not the one ADR-008 predicted: delivery rate
@@ -295,29 +300,55 @@ registered against the wrong certificate. Green tests and a successful build say
 about what is actually running. **Check the artifact** — APK mtime, packaged manifest,
 bytecode, process start time, signing certificate.
 
+**Restarting the API, because this is where that trap keeps getting set.** Until 2026-11-12
+the process serving 8080 was `%TEMP%\api-3a.exe`, built 2026-11-05 and running for a week —
+a stray binary from a slice, in a temp directory, with nothing naming what was in it. It now
+builds to **`bin/api.exe`** (gitignored via `/bin/`), which is reproducible and inspectable:
+
+```powershell
+Get-NetTCPConnection -LocalPort 8080 -State Listen | %{ Get-Process -Id $_.OwningProcess } |
+  Select Id, Path, StartTime        # what is actually serving, and since when
+Stop-Process -Id <pid>
+go build -o bin/api.exe ./api/cmd/api
+Start-Process bin\api.exe -WorkingDirectory E:\Claude\fleet-telemetry
+```
+
+`-WorkingDirectory` matters: `main.go` loads `.env` from the **current directory**, so a
+process started elsewhere silently runs on defaults — no `DERIVE_INTERVAL_MS`, no derivation
+loop, and nothing in the log to say so. Real env vars win over `.env`, which is how a one-off
+full re-derivation is driven: `DERIVE_LOOKBACK_MS=5184000000 ./bin/api.exe derive` (60 days,
+~120 ms). The in-process loop only ever looks back 24 h, so it will **not** touch historical
+data however long it runs.
+
 **Known gaps, deliberately not hidden:**
-- Detection thresholds in the derivation pass are untuned guesses.
+- Detection thresholds in the derivation pass are untuned guesses — but no longer *different*
+  guesses from the device's. All four match by construction since ADR-012; keep them that way.
 - Derivation truncates trips straddling the window's start edge.
+- **Trips still read the unfiltered position stream**, so a 373 m fix contributes to a trip's
+  distance even though it cannot anchor a stop. Deliberate — changing it would move every
+  distance ever computed — and pinned by a test so it reads as a decision. See ADR-012.
 - Device auto-registration is a development convenience, not authentication.
 - A crash between `202` and the server-side flush loses buffered readings. See ADR-003.
 - A stop the vehicle arrives at and never leaves stays open forever, and nothing notices.
   Because an open stop overlaps every later window, it comes back from *every* query. Real,
   visible in production data, unhandled — and now visible on the reconciliation screen,
   which renders an open stop's running duration at full size rather than hiding it.
-  Measured against live data **2026-11-10**: **three** stops are open, not one.
+  Measured against live data **2026-11-12**, after the ADR-012 re-derivation: **three**
+  stops are open, still not one.
 
   | source | arrived | open for |
   |---|---|---|
-  | client | 2026-09-20 20:27:06 -07:00 | 50d |
-  | client | 2026-10-31 21:14:11 -07:00 | 9d |
-  | derived | 2026-10-31 21:19:14 -07:00 | 9d |
+  | client | 2026-09-20 20:27:06 -07:00 | 53d |
+  | client | 2026-10-31 21:14:11 -07:00 | 12d |
+  | derived | 2026-10-31 21:14:11 -07:00 | 12d |
 
-  This supersedes the claim that one *derived* row had been open since
-  **2026-09-17 14:47:07**, which was true when written and is not now: that stop closed at
-  2026-09-18 14:16:44, on both the client and derived sides. That makes three successive
-  corrections to this entry — 09-20, then 09-17, now back to 09-20 for a different row and
-  a different source. **Re-read it from the API before quoting it**; the reconciliation
-  screen shows the current answer.
+  The derived row was at **21:19:14** before ADR-012 and is now identical to the client's
+  to the millisecond, so those two pair at 0 s / 0 m. The 09-20 client stop is matched to a
+  derived stop that has *closed*: the server says the vehicle left, the device never noticed,
+  which is this gap in one row. Earlier versions of this entry claimed one *derived* row open
+  since **2026-09-17 14:47:07** (it closed 09-18 14:16:44 on both sides). That makes four
+  successive corrections here. **Re-read it from the API before quoting it**; the
+  reconciliation screen shows the current answer.
 - **A long silence that ends where it began absorbs the gap into the stop.** `foldFix`
   already closes a stop at the last fix seen *inside* the radius rather than at the
   departing fix, so a coverage gap cannot stretch a stop the vehicle drives away from. It
@@ -344,16 +375,27 @@ bytecode, process start time, signing certificate.
   because every API replica running derivation duplicates the work, and no external
   scheduler exists yet. Before 2026-11-05 this was unset everywhere, which is how
   reconciliation fell six weeks behind without anything looking wrong. See ADR-009.
-- Detection thresholds (90 s dwell, 50 m radius) remain guesses — but as of **2026-11-10**
-  there is a number to tune them against, surfaced by the reconciliation screen.
-  Over the 68 matched pairs, mean **|Δt| is 21.4 s** and the mean **signed Δt is +20.3 s**,
-  with **51 pairs positive against 2 negative**. The signed mean being 95 % of the absolute
-  mean means this is systematic bias, not scatter: the device declares arrival roughly
-  twenty seconds *later* than the server derives it, almost every time. The API's
-  `/v1/reconciliation` reports only `avg(abs(delta_seconds))`, which cannot distinguish the
-  two cases; `/v1/reconciliation/matches` returns the signed per-pair deltas and the
-  dashboard averages them. Cause not yet investigated — the sign convention is
-  `client.arrived_at - derived.arrived_at`, set in `api/internal/derive/reconcile.go`.
+- Detection thresholds (**120 s** dwell, 50 m radius, 1 m/s still-speed, 50 m accuracy)
+  remain guesses — but all four now match on both sides, and the delta finally measures
+  detector disagreement rather than a filtering mismatch. **The +20.3 s bias is fixed; see
+  ADR-012.** It was never a threshold: both detectors report arrival as the anchor sample's
+  own timestamp, so they should have agreed exactly, and the server was anchoring on
+  decelerating and low-accuracy fixes the device had already discarded. Tuning dwell against
+  it would have changed the stop count and left the bias untouched.
+- **Four pairs still disagree, by 69–120 s, and all in the same direction.** Different
+  mechanism, deliberately not fixed: `foldFix` discards its whole candidate anchor when a fix
+  is outside the radius *and* moving, while the server's `detectStops` advances its anchor one
+  sample at a time and recovers the stop. **The server is right there** — the device throws
+  away a real stop. Fixing it is an algorithm change on the device and wants its own slice.
+- **The reconciliation screen's mean is now a poor summary of a bimodal distribution.**
+  71 of 75 pairs are at exactly zero and 4 are at 69–120 s, so `mean signed == mean abs`
+  (both 5.3 s) no longer means "systematic across all pairs" — it means every outlier points
+  one way. The screen's copy still reads that equality as pointing at a threshold, which was
+  true when written and is not now. A count of exactly-agreeing pairs, or a median, would fix
+  it; neither exists yet.
+- **Seven client-only stops are unmatchable legacy.** They were recorded on-device under the
+  old 90 s dwell threshold, below the server's 120 s, so nothing can pair them. Raising the
+  device to 120 s only stops *new* ones; these age out rather than being deleted.
 - The dashboard's vehicle screen is reachable only through a fleet-board link. There is no
   vehicle switcher on the screen itself, so changing vehicle means going back to the board.
   Harmless with one vehicle; the first thing to notice with ten.

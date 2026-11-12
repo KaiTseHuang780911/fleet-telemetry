@@ -41,6 +41,39 @@ func samples(specs ...sampleSpec) []store.Sample {
 	return out
 }
 
+// gatedSpec is sampleSpec plus the two fields the input gates read. It is a
+// separate type rather than extra fields on sampleSpec because most literals
+// above are positional, and widening that struct would mean rewriting every one
+// of them to say nothing new.
+//
+// Leaving speed or accuracy nil means "the device did not report it", which
+// both gates accept.
+type gatedSpec struct {
+	offset      time.Duration
+	metresNorth float64
+	speedMps    *float32
+	accuracyM   *float32
+}
+
+func gatedSamples(specs ...gatedSpec) []store.Sample {
+	out := make([]store.Sample, len(specs))
+	for i, sp := range specs {
+		lat, lon := pointAt(sp.metresNorth)
+		out[i] = store.Sample{
+			RecordedAt: base.Add(sp.offset),
+			Lat:        lat,
+			Lon:        lon,
+			SpeedMPS:   sp.speedMps,
+			AccuracyM:  sp.accuracyM,
+		}
+	}
+	return out
+}
+
+// f32 takes the address of a literal, which Go will not do directly. The store
+// uses pointers so "not reported" stays distinguishable from zero.
+func f32(v float32) *float32 { return &v }
+
 // A vehicle parked in one place for well over the dwell threshold is one stop.
 func TestDetectFindsASimpleStop(t *testing.T) {
 	cfg := DefaultConfig()
@@ -373,5 +406,167 @@ func TestDetectLinksStopsToTheArrivingTrip(t *testing.T) {
 	// Each stop should follow its own trip, not share one.
 	if *got.Stops[0].TripID == *got.Stops[1].TripID {
 		t.Error("both stops linked to the same trip; each follows a separate journey")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Input gates (ADR-012)
+//
+// These are the regression tests for the +20.3 s systematic bias measured on
+// 2026-11-12 over 68 matched pairs. The cause was not a threshold: both
+// detectors already reported arrival as the anchor sample's own timestamp with
+// the same 50 m radius, so they should have agreed exactly. They disagreed
+// because the device filtered its input and the server did not, and so the
+// server anchored on samples the device had already discarded.
+// ---------------------------------------------------------------------------
+
+// A vehicle decelerating into a parking spot is inside the stop radius before
+// it has stopped. Arrival is where it came to rest, not where it entered the
+// radius still doing 8 m/s.
+//
+// This is the bias in miniature: against the ungated detector every sample
+// below is within radius of the first one, so the anchor was t=0 and arrival
+// was reported 40 s before the vehicle actually stopped.
+func TestDetectWillNotAnchorAStopOnAMovingSample(t *testing.T) {
+	cfg := DefaultConfig()
+
+	got := Detect(testVehicle, gatedSamples(
+		gatedSpec{offset: 0, speedMps: f32(8)},                                   // arriving
+		gatedSpec{offset: 20 * time.Second, speedMps: f32(3)},                    // braking
+		gatedSpec{offset: 40 * time.Second, speedMps: f32(0)},                    // stopped: arrival
+		gatedSpec{offset: 100 * time.Second, speedMps: f32(0)},                   //
+		gatedSpec{offset: 200 * time.Second, speedMps: f32(0)},                   //
+		gatedSpec{offset: 260 * time.Second, speedMps: f32(9), metresNorth: 800}, // leaves
+	), cfg)
+
+	if len(got.Stops) != 1 {
+		t.Fatalf("found %d stops, want 1", len(got.Stops))
+	}
+	want := base.Add(40 * time.Second)
+	if !got.Stops[0].ArrivedAt.Equal(want) {
+		t.Errorf("arrived_at = %v, want %v (the first stationary sample, not the first in-radius one)",
+			got.Stops[0].ArrivedAt, want)
+	}
+}
+
+// A fix accurate to 300 m cannot be placed inside a 50 m radius, so it must not
+// define where or when the stop began. The device drops such fixes outright;
+// before ADR-012 the server happily anchored on them.
+func TestDetectIgnoresSamplesTooInaccurateToPlace(t *testing.T) {
+	cfg := DefaultConfig()
+
+	got := Detect(testVehicle, gatedSamples(
+		gatedSpec{offset: 0, speedMps: f32(0), accuracyM: f32(300)},
+		gatedSpec{offset: 30 * time.Second, speedMps: f32(0), accuracyM: f32(10)},
+		gatedSpec{offset: 120 * time.Second, speedMps: f32(0), accuracyM: f32(10)},
+		gatedSpec{offset: 200 * time.Second, speedMps: f32(0), accuracyM: f32(10)},
+		gatedSpec{offset: 260 * time.Second, speedMps: f32(9), accuracyM: f32(10), metresNorth: 800},
+	), cfg)
+
+	if len(got.Stops) != 1 {
+		t.Fatalf("found %d stops, want 1", len(got.Stops))
+	}
+	want := base.Add(30 * time.Second)
+	if !got.Stops[0].ArrivedAt.Equal(want) {
+		t.Errorf("arrived_at = %v, want %v (the 300 m fix must not anchor a 50 m cluster)",
+			got.Stops[0].ArrivedAt, want)
+	}
+}
+
+// A deliberate consequence, recorded so it is not mistaken for a regression: a
+// vehicle creeping through a car park never comes to rest, so it no longer
+// produces a stop even though every sample stays inside the radius for well
+// over the dwell threshold. The ungated detector called this a stop.
+// Distinct from TestDetectDoesNotTreatSlowCreepAsAStop above, which covers a
+// creep that leaves the radius and is caught by geometry alone. This one never
+// leaves it, so only the speed gate can reject it.
+func TestDetectDoesNotCallAnInRadiusCreepAStop(t *testing.T) {
+	cfg := DefaultConfig()
+
+	var specs []gatedSpec
+	for i := 0; i <= 10; i++ {
+		specs = append(specs, gatedSpec{
+			offset:      time.Duration(i) * 30 * time.Second,
+			metresNorth: float64(i) * 2, // 2 m per 30 s, never leaves the radius
+			speedMps:    f32(2),         // ...but always moving
+		})
+	}
+
+	if got := Detect(testVehicle, gatedSamples(specs...), cfg); len(got.Stops) != 0 {
+		t.Errorf("found %d stops, want 0: every sample reported movement", len(got.Stops))
+	}
+}
+
+// The gate boundaries, and the nil handling that has to mirror the device's.
+// Both gates accept nil: "not reported" is not evidence of a bad fix, and
+// rejecting it would stop a platform that never reports these fields from ever
+// recording anything.
+func TestInputGateBoundaries(t *testing.T) {
+	cfg := DefaultConfig() // StillSpeedMps 1, MaxAccuracyM 50
+
+	t.Run("stationary", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			speed *float32
+			want  bool
+		}{
+			{"nil speed counts as stationary", nil, true},
+			{"zero", f32(0), true},
+			{"exactly at the threshold", f32(1), true},
+			{"just above the threshold", f32(1.01), false},
+			{"driving", f32(11.12), false}, // the fastest sample seen anchoring a real stop
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				got := stationary(store.Sample{SpeedMPS: tt.speed}, cfg)
+				if got != tt.want {
+					t.Errorf("stationary(%v) = %v, want %v", tt.speed, got, tt.want)
+				}
+			})
+		}
+	})
+
+	t.Run("usableForStops", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			accuracy *float32
+			want     int
+		}{
+			{"nil accuracy is kept", nil, 1},
+			{"exactly at the threshold", f32(50), 1},
+			{"just above the threshold", f32(50.01), 0},
+			{"the worst fix in the corpus", f32(373), 0},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				in := []store.Sample{{AccuracyM: tt.accuracy}}
+				if got := len(usableForStops(in, cfg)); got != tt.want {
+					t.Errorf("kept %d samples, want %d", got, tt.want)
+				}
+			})
+		}
+	})
+}
+
+// Trips deliberately read the unfiltered stream, so a low-accuracy sample still
+// contributes to distance even though it cannot anchor a stop. Pinned because
+// it is a judgement call rather than an oversight: dropping it from a distance
+// sum is a separate question, and changing it would move every trip distance.
+func TestTripsStillSeeSamplesThatStopDetectionIgnores(t *testing.T) {
+	cfg := DefaultConfig()
+
+	withJunk := Detect(testVehicle, gatedSamples(
+		gatedSpec{offset: 0, speedMps: f32(9), accuracyM: f32(10)},
+		gatedSpec{offset: 30 * time.Second, speedMps: f32(9), accuracyM: f32(300), metresNorth: 400},
+		gatedSpec{offset: 60 * time.Second, speedMps: f32(9), accuracyM: f32(10), metresNorth: 800},
+	), cfg)
+
+	if len(withJunk.Trips) != 1 {
+		t.Fatalf("found %d trips, want 1", len(withJunk.Trips))
+	}
+	// All three samples contribute: ~800 m end to end, not the ~400 m that
+	// skipping the middle one would give.
+	if d := withJunk.Trips[0].DistanceM; d < 700 || d > 900 {
+		t.Errorf("distance = %.0f m, want ~800 m (the inaccurate sample still counts for trips)", d)
 	}
 }

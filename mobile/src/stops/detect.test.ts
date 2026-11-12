@@ -145,7 +145,16 @@ describe('state across deliveries', () => {
     let state = INITIAL_STOP_STATE;
     const all: StopEmission[] = [];
 
-    for (const batch of [parked(0, 30_000), parked(40_000, 70_000), parked(80_000, 110_000)]) {
+    // Tied to the threshold rather than hard-coded: three deliveries that only
+    // cross it in total, so no single batch could produce the arrival. Written
+    // against a literal 110_000 it silently stopped testing that when the
+    // threshold moved from 90 s to 120 s — it just stopped detecting anything.
+    const batches = [
+      parked(0, 30_000),
+      parked(40_000, 70_000),
+      parked(80_000, DEFAULT_STOP_THRESHOLDS.minDwellMs + 10_000),
+    ];
+    for (const batch of batches) {
       const result = detectStops(state, batch, nextId);
       state = result.state;
       all.push(...result.emissions);

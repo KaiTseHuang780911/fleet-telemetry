@@ -144,6 +144,12 @@ func deriveConfig() derive.Config {
 	cfg.TripGapDuration = envDuration("DERIVE_TRIP_GAP_MS", cfg.TripGapDuration)
 	cfg.MatchMaxTimeDelta = envDuration("DERIVE_MATCH_MAX_DELTA_MS", cfg.MatchMaxTimeDelta)
 	cfg.MatchMaxDistance = envFloat("DERIVE_MATCH_MAX_DISTANCE_M", cfg.MatchMaxDistance)
+	// These two must stay equal to the device's own gates in detect.ts, or the
+	// reconciliation delta measures a filtering mismatch rather than detector
+	// disagreement. Overridable all the same, for experiments that change both
+	// sides together. See ADR-012.
+	cfg.StillSpeedMps = envFloat("DERIVE_STILL_SPEED_MPS", cfg.StillSpeedMps)
+	cfg.MaxAccuracyM = envFloat("DERIVE_MAX_ACCURACY_M", cfg.MaxAccuracyM)
 	return cfg
 }
 
