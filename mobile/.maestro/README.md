@@ -37,6 +37,19 @@ npm --prefix mobile run e2e:syntax   # validates the YAML, no device needed
 works without hardware, and it catches a typo'd command name before you spend
 three minutes rebuilding an APK.
 
+### Adding a flow means editing `e2e:syntax`
+
+`maestro check-syntax` takes a single **file**, not a folder — the script
+passed `.maestro` for months and had never run, failing with
+`.maestro (Access is denied)`, which reads like a permissions problem and is
+not. So `e2e:syntax` now names both flows explicitly, and **a third flow is
+not checked until it is added to that line** in `mobile/package.json`.
+
+That is deliberate: a glob matching nothing silently is how the script came to
+be broken in the first place, and an explicit list fails loudly when a file is
+renamed. It is also now load-bearing — CI runs `npm run e2e:syntax` in the
+`mobile` job, so the line is the only thing deciding what CI validates.
+
 ## Prerequisites the flows do not check for you
 
 - **The APK must contain the `testID`s.** They were added in the same commit as

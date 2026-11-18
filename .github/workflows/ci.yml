@@ -163,3 +163,91 @@ jobs:
 
       - name: Test
         run: npm test -- --ci
+
+      # Maestro is a JVM app, so the runner needs a JDK. Pinned to 17 because
+      # that is what the local Android toolchain uses — see CLAUDE.md.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # Cached because the Maestro distribution is 315 MB zipped and 362 MB
+      # extracted — almost all of it iOS driver jars this project will never
+      # use. Re-downloading that on every push to validate two YAML files
+      # would be the most expensive step in this workflow by an order of
+      # magnitude. Keyed on the version, so a bump re-downloads exactly once.
+      - name: Cache Maestro
+        id: maestro
+        uses: actions/cache@v4
+        with:
+          path: ~/maestro
+          key: maestro-cli-2.11.0
+
+      # A pinned release rather than `curl https://get.maestro.mobile.dev | bash`.
+      # The installer script follows latest, so an upstream release would change
+      # what CI runs without a commit here; and piping a moving URL into a shell
+      # is not something to do on every push. cli-2.11.0 matches the local
+      # install the flows were written against.
+      - name: Install Maestro
+        if: steps.maestro.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL -o /tmp/maestro.zip \
+            https://github.com/mobile-dev-inc/maestro/releases/download/cli-2.11.0/maestro.zip
+          unzip -q /tmp/maestro.zip -d "$HOME"
+
+      # Separate from the install so it still runs on a cache hit, when the
+      # install step above is skipped.
+      - name: Put Maestro on PATH
+        run: echo "$HOME/maestro/bin" >> "$GITHUB_PATH"
+
+      # The flows themselves need a real device and stay manual — see
+      # .maestro/README.md. This validates their YAML, which is the only part
+      # that runs without hardware, and is the check that would have caught
+      # e2e:syntax having never worked at all.
+      - name: E2E flow syntax
+        run: npm run e2e:syntax
+
+  web:
+    name: Web
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      # Already `vitest run`, so no --ci flag is needed the way jest wants one.
+      - name: Test
+        run: npm test
+
+      # Not redundant with the steps above: tsc --noEmit type-checks but never
+      # bundles, so a broken dynamic import or an unresolvable asset only
+      # surfaces here. It also prints the chunk report, which is the only
+      # place a MapLibre regression is visible at all — it must stay behind
+      # React.lazy in vehicle/Vehicle.tsx, and imported statically it takes
+      # the initial chunk from 85 kB gzipped to 374 kB, paid by every visitor
+      # to two screens with no map.
+      #
+      # Be clear about what this does NOT do. `vite build` prints the
+      # chunk-size warning and still exits 0, and the warning already fires in
+      # the correct configuration, because the lazily-loaded RouteMap chunk is
+      # itself 1,068 kB. So it cannot distinguish the good state from the
+      # regression, and this step reports rather than enforces. A real budget
+      # needs an explicit gzipped-size assertion on the entry chunk.
+      - name: Build
+        run: npm run build
