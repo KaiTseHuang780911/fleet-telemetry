@@ -3,18 +3,12 @@ import { describe, expect, it } from 'vitest';
 import type { MatchedStopPair, StopEvent } from '../api/types';
 import {
   byWorstAgreement,
-  formatDuration,
   formatSignedSeconds,
   signedMeanSeconds,
-  stopDuration,
   windowFor,
 } from './stops';
 
 const NOW = new Date('2026-11-10T12:00:00.000Z');
-
-function stop(arrivedAt: string, departedAt: string | null): Pick<StopEvent, 'arrived_at' | 'departed_at'> {
-  return { arrived_at: arrivedAt, departed_at: departedAt };
-}
 
 function pair(deltaSeconds: number, deltaMeters: number): MatchedStopPair {
   // Only the deltas matter to the functions under test; the two stops are
@@ -44,49 +38,6 @@ describe('windowFor', () => {
     for (const option of ['24h', '7d', '30d', 'all'] as const) {
       expect(windowFor(option, NOW).to).toEqual(NOW);
     }
-  });
-});
-
-describe('stopDuration', () => {
-  it('measures a closed stop between its own timestamps', () => {
-    const d = stopDuration(stop('2026-11-10T09:00:00Z', '2026-11-10T09:06:18Z'), NOW);
-    expect(d.open).toBe(false);
-    expect(d.ms).toBe(((6 * 60) + 18) * 1000);
-  });
-
-  it('measures an open stop up to now, and says it is open', () => {
-    const d = stopDuration(stop('2026-11-10T09:00:00Z', null), NOW);
-    expect(d.open).toBe(true);
-    expect(d.ms).toBe(3 * 60 * 60 * 1000);
-  });
-
-  it('reports the real length of a stop that has never closed', () => {
-    // Not hypothetical. Verified against live data on 2026-11-10: this client
-    // stop arrived 2026-09-20 20:27:06 -07:00 and has no departure, so it
-    // comes back from every query — an open stop overlaps every later window.
-    const d = stopDuration(stop('2026-09-20T20:27:06.045-07:00', null), NOW);
-    expect(d.open).toBe(true);
-    expect(formatDuration(d.ms)).toBe('50d 8h');
-  });
-});
-
-describe('formatDuration', () => {
-  it('keeps two significant units at every scale', () => {
-    expect(formatDuration(45_000)).toBe('45s');
-    expect(formatDuration(((6 * 60) + 18) * 1000)).toBe('6m 18s');
-    expect(formatDuration(((2 * 60) + 14) * 60 * 1000)).toBe('2h 14m');
-    expect(formatDuration(((9 * 24) + 16) * 60 * 60 * 1000)).toBe('9d 16h');
-  });
-
-  it('does not round a pathological duration into something reassuring', () => {
-    // The 232h 38m client stop from the 207-hour coverage gap. Rendering this
-    // as "over a week" would hide the thing the screen exists to show.
-    const ms = ((232 * 60) + 38) * 60 * 1000;
-    expect(formatDuration(ms)).toBe('9d 16h');
-  });
-
-  it('clamps a negative duration rather than rendering a negative', () => {
-    expect(formatDuration(-5000)).toBe('0s');
   });
 });
 

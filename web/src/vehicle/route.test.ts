@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { ActiveDay, Position } from '../api/types';
+import type { ActiveDay, Position, StopEvent, Trip } from '../api/types';
 import {
   boundsOf,
   dayKeyOf,
@@ -8,7 +8,9 @@ import {
   formatDistance,
   pickDay,
   routeDistanceMeters,
+  stopsChronological,
   toRouteLine,
+  tripsChronological,
 } from './route';
 
 function at(lat: number, lon: number): Position {
@@ -179,5 +181,65 @@ describe('formatDistance', () => {
     expect(formatDistance(999)).toBe('999 m');
     expect(formatDistance(1000)).toBe('1.0 km');
     expect(formatDistance(45_678)).toBe('45.7 km');
+  });
+});
+
+describe('chronological sorting', () => {
+  function someStop(id: string, arrivedAt: string): StopEvent {
+    return {
+      id,
+      vehicle_id: 'v-1',
+      trip_id: null,
+      source: 'client',
+      arrived_at: arrivedAt,
+      departed_at: null,
+      lat: 49.05,
+      lon: -122.78,
+    };
+  }
+
+  function someTrip(id: string, startedAt: string): Trip {
+    return {
+      id,
+      vehicle_id: 'v-1',
+      source: 'derived',
+      started_at: startedAt,
+      ended_at: null,
+      distance_m: 0,
+      received_at: '2026-11-12T13:32:43Z',
+    };
+  }
+
+  // The two endpoints disagree today — stops come back ORDER BY arrived_at and
+  // trips ORDER BY started_at DESC — and neither order is in the README,
+  // pinned by contract_test.go, or asserted by a store test. Sorting here is
+  // what makes the screen independent of an undocumented implementation
+  // detail, so these assert against input in the wrong order on purpose.
+  it('puts trips oldest first regardless of the order received', () => {
+    const sorted = tripsChronological([
+      someTrip('t3', '2026-10-31T20:46:22Z'),
+      someTrip('t1', '2026-10-31T18:52:14Z'),
+      someTrip('t2', '2026-10-31T19:56:32Z'),
+    ]);
+
+    expect(sorted.map((t) => t.id)).toEqual(['t1', 't2', 't3']);
+  });
+
+  it('puts stops oldest first regardless of the order received', () => {
+    const sorted = stopsChronological([
+      someStop('s2', '2026-10-20T09:06:00Z'),
+      someStop('s1', '2026-10-20T09:00:00Z'),
+    ]);
+
+    expect(sorted.map((s) => s.id)).toEqual(['s1', 's2']);
+  });
+
+  it('does not mutate the array the query cache handed it', () => {
+    // TanStack Query hands back the cached array itself. Sorting it in place
+    // would reorder the cache under every other reader of the same key.
+    const input = [someTrip('t2', '2026-10-31T20:46:22Z'), someTrip('t1', '2026-10-31T18:52:14Z')];
+    tripsChronological(input);
+
+    expect(input.map((t) => t.id)).toEqual(['t2', 't1']);
   });
 });

@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
+import type { StopEvent, Trip } from './api/types';
 import {
   formatAccuracy,
   formatAge,
   formatBattery,
   formatCoords,
+  formatDuration,
   formatSpeed,
   formatTimestamp,
   freshnessOf,
+  stopDuration,
+  tripDuration,
 } from './format';
 
 const NOW = new Date('2026-11-05T12:00:00.000Z');
@@ -123,5 +127,87 @@ describe('formatTimestamp', () => {
 
   it('says so rather than rendering NaN for an unparseable timestamp', () => {
     expect(formatTimestamp('not a date')).toBe('unknown');
+  });
+});
+
+// Its own `now`, not the one the freshness tests use: these assertions are
+// against real timestamps from live data, and the expected values are
+// distances from this instant.
+const DURATION_NOW = new Date('2026-11-10T12:00:00.000Z');
+
+function stop(
+  arrivedAt: string,
+  departedAt: string | null,
+): Pick<StopEvent, 'arrived_at' | 'departed_at'> {
+  return { arrived_at: arrivedAt, departed_at: departedAt };
+}
+
+function trip(
+  startedAt: string,
+  endedAt: string | null,
+): Pick<Trip, 'started_at' | 'ended_at'> {
+  return { started_at: startedAt, ended_at: endedAt };
+}
+
+describe('stopDuration', () => {
+  it('measures a closed stop between its own timestamps', () => {
+    const d = stopDuration(stop('2026-11-10T09:00:00Z', '2026-11-10T09:06:18Z'), DURATION_NOW);
+    expect(d.open).toBe(false);
+    expect(d.ms).toBe(((6 * 60) + 18) * 1000);
+  });
+
+  it('measures an open stop up to now, and says it is open', () => {
+    const d = stopDuration(stop('2026-11-10T09:00:00Z', null), DURATION_NOW);
+    expect(d.open).toBe(true);
+    expect(d.ms).toBe(3 * 60 * 60 * 1000);
+  });
+
+  it('reports the real length of a stop that has never closed', () => {
+    // Not hypothetical. Verified against live data on 2026-11-10: this client
+    // stop arrived 2026-09-20 20:27:06 -07:00 and has no departure, so it
+    // comes back from every query — an open stop overlaps every later window.
+    const d = stopDuration(stop('2026-09-20T20:27:06.045-07:00', null), DURATION_NOW);
+    expect(d.open).toBe(true);
+    expect(formatDuration(d.ms)).toBe('50d 8h');
+  });
+});
+
+describe('tripDuration', () => {
+  it('measures a closed trip between its own timestamps', () => {
+    // A real derived trip: 2026-10-31, 34.5 km in 27m 39s.
+    const d = tripDuration(
+      trip('2026-10-31T20:46:22.865-07:00', '2026-10-31T21:14:01.728-07:00'),
+      DURATION_NOW,
+    );
+    expect(d.open).toBe(false);
+    expect(formatDuration(d.ms)).toBe('27m 39s');
+  });
+
+  it('measures an open trip up to now, and says it is open', () => {
+    // Derivation leaves ended_at null for a trip running at the window's edge.
+    // Rendering that as a zero-length trip would hide it.
+    const d = tripDuration(trip('2026-11-10T09:00:00Z', null), DURATION_NOW);
+    expect(d.open).toBe(true);
+    expect(d.ms).toBe(3 * 60 * 60 * 1000);
+  });
+});
+
+describe('formatDuration', () => {
+  it('keeps two significant units at every scale', () => {
+    expect(formatDuration(45_000)).toBe('45s');
+    expect(formatDuration(((6 * 60) + 18) * 1000)).toBe('6m 18s');
+    expect(formatDuration(((2 * 60) + 14) * 60 * 1000)).toBe('2h 14m');
+    expect(formatDuration(((9 * 24) + 16) * 60 * 60 * 1000)).toBe('9d 16h');
+  });
+
+  it('does not round a pathological duration into something reassuring', () => {
+    // The 232h 38m client stop from the 207-hour coverage gap. Rendering this
+    // as "over a week" would hide the thing the screen exists to show.
+    const ms = ((232 * 60) + 38) * 60 * 1000;
+    expect(formatDuration(ms)).toBe('9d 16h');
+  });
+
+  it('clamps a negative duration rather than rendering a negative', () => {
+    expect(formatDuration(-5000)).toBe('0s');
   });
 });

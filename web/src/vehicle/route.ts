@@ -8,7 +8,7 @@
 import type { Feature, LineString } from 'geojson';
 
 import type { TimeWindow } from '../api/client';
-import type { ActiveDay, Position } from '../api/types';
+import type { ActiveDay, Position, StopEvent, Trip } from '../api/types';
 
 /** A calendar day as the URL carries it: "2026-10-20". */
 export type DayKey = string;
@@ -159,4 +159,27 @@ export function formatDistance(meters: number): string {
  */
 export function browserTimeZone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone;
+}
+
+/**
+ * The day's stops, oldest first.
+ *
+ * Sorted here rather than trusted from the server. `/v1/vehicles/{id}/stops`
+ * currently returns `ORDER BY arrived_at` and `/trips` returns
+ * `ORDER BY started_at DESC`, but neither order is stated in the README,
+ * pinned by contract_test.go, or asserted by a store test — so both are
+ * implementation details that happen to be observable, not a contract. A
+ * screen that needs an order should ask for the data and then sort it.
+ */
+export function stopsChronological(stops: readonly StopEvent[]): StopEvent[] {
+  return [...stops].sort(
+    (a, b) => Date.parse(a.arrived_at) - Date.parse(b.arrived_at),
+  );
+}
+
+/** The day's trips, oldest first. See stopsChronological for why we sort. */
+export function tripsChronological(trips: readonly Trip[]): Trip[] {
+  return [...trips].sort(
+    (a, b) => Date.parse(a.started_at) - Date.parse(b.started_at),
+  );
 }

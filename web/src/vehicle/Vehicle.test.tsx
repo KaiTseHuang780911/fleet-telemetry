@@ -4,7 +4,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { ActiveDay, Position, StopEvent } from '../api/types';
+import type { ActiveDay, Position, StopEvent, Trip } from '../api/types';
+import { formatTimestamp } from '../format';
 import { dayWindow } from './route';
 import { Vehicle } from './Vehicle';
 
@@ -44,11 +45,24 @@ function stop(id: string, arrived: string, departed: string | null, source: 'cli
   };
 }
 
+function trip(id: string, started: string, ended: string | null, distanceM: number): Trip {
+  return {
+    id,
+    vehicle_id: VEHICLE_ID,
+    source: 'derived',
+    started_at: started,
+    ended_at: ended,
+    distance_m: distanceM,
+    received_at: '2026-11-12T13:32:43Z',
+  };
+}
+
 interface Fixtures {
   days?: ActiveDay[];
   positions?: Position[];
   truncated?: boolean;
   stops?: StopEvent[];
+  trips?: Trip[];
 }
 
 function renderVehicle(f: Fixtures = {}, urlDay: string | null = null): ReturnType<typeof vi.fn> {
@@ -70,6 +84,8 @@ function renderVehicle(f: Fixtures = {}, urlDay: string | null = null): ReturnTy
       body = f.days ?? [];
     } else if (url.includes('/positions')) {
       body = { positions: f.positions ?? [], truncated: f.truncated ?? false };
+    } else if (url.includes('/trips')) {
+      body = f.trips ?? [];
     } else {
       body = f.stops ?? [];
     }
@@ -178,6 +194,80 @@ describe('Vehicle', () => {
     expect(await screen.findByText('still open')).toBeDefined();
     expect(screen.getByText('client')).toBeDefined();
     expect(screen.getByText('derived')).toBeDefined();
+  });
+
+  it('renders the day trips oldest first, whatever order the API sent', async () => {
+    // The server currently returns trips newest-first, and that order is not
+    // documented, pinned by contract_test.go or asserted by any store test.
+    // The fixture arrives newest-first; the table must still read forwards.
+    renderVehicle({
+      days: [day('2026-10-31', 764)],
+      trips: [
+        trip('t2', '2026-10-31T20:46:22Z', '2026-10-31T21:14:01Z', 34454.4),
+        trip('t1', '2026-10-31T19:56:32Z', '2026-10-31T20:20:52Z', 2416.1),
+      ],
+    });
+
+    const heading = await screen.findByRole('heading', { name: /Trips/ });
+    const table = heading.parentElement?.querySelector('table');
+    const started = Array.from(table?.querySelectorAll('tbody tr td:first-child') ?? []).map(
+      (cell) => cell.textContent,
+    );
+
+    expect(started).toEqual([
+      formatTimestamp('2026-10-31T19:56:32Z'),
+      formatTimestamp('2026-10-31T20:46:22Z'),
+    ]);
+  });
+
+  it('shows a trip distance and duration rather than raw metres', async () => {
+    renderVehicle({
+      days: [day('2026-10-31', 764)],
+      trips: [trip('t1', '2026-10-31T20:46:22Z', '2026-10-31T21:14:01Z', 34454.4)],
+    });
+
+    expect(await screen.findByText('34.5 km')).toBeDefined();
+    expect(screen.getByText('27m 39s')).toBeDefined();
+  });
+
+  it('flags a trip that never ended instead of rendering it as zero length', async () => {
+    renderVehicle({
+      days: [day('2026-10-31', 764)],
+      trips: [trip('t1', '2026-10-31T20:46:22Z', null, 1200)],
+    });
+
+    expect(await screen.findByText('still running')).toBeDefined();
+  });
+
+  it('keeps the very short trips the unfiltered stream produces', async () => {
+    // 30 m in 20 s is GPS scatter between two stops, not a journey. It is
+    // shown anyway: filtering it here would make the table disagree with the
+    // API and hide a gap CLAUDE.md records deliberately. See ADR-012.
+    renderVehicle({
+      days: [day('2026-10-31', 764)],
+      trips: [trip('t1', '2026-10-31T19:17:32Z', '2026-10-31T19:17:52Z', 30.4)],
+    });
+
+    const heading = await screen.findByRole('heading', { name: /Trips/ });
+    expect(heading.textContent).toContain('1');
+    expect(screen.getByText('30 m')).toBeDefined();
+  });
+
+  it('omits the trips section entirely on a day with no trips', async () => {
+    renderVehicle({ days: [day('2026-10-31', 764)], trips: [] });
+
+    await screen.findByTestId('route-map');
+    expect(screen.queryByRole('heading', { name: /Trips/ })).toBeNull();
+  });
+
+  it('gives a stop its duration and place, not just its timestamps', async () => {
+    renderVehicle({
+      days: [day('2026-10-20', 983)],
+      stops: [stop('s1', '2026-10-20T09:00:00Z', '2026-10-20T09:06:18Z', 'client')],
+    });
+
+    expect(await screen.findByText('6m 18s')).toBeDefined();
+    expect(screen.getByText('49.05915, -122.78090')).toBeDefined();
   });
 
   it('hands the day data to the map', async () => {

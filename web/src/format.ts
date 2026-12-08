@@ -3,6 +3,8 @@
  * tested without rendering anything — CLAUDE.md rule 4.
  */
 
+import type { StopEvent, Trip } from './api/types';
+
 /** How stale a vehicle's newest fix is, as the board colours it. */
 export type Freshness = 'live' | 'recent' | 'stale' | 'silent';
 
@@ -126,4 +128,87 @@ export function formatTimestamp(iso: string): string {
     `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
     `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
   );
+}
+
+/** How long something lasted, and whether it is still running. */
+export interface Duration {
+  ms: number;
+  /** True when it started and nothing ever recorded it ending. */
+  open: boolean;
+}
+
+/**
+ * The length of a span that may not have ended yet.
+ *
+ * Open spans — a stop with no `departed_at`, a trip with no `ended_at` — are
+ * measured to `now` and flagged rather than skipped. Those are not a rendering
+ * edge case, they are the bug the dashboard is meant to make visible: three
+ * stops have been open since September and October, and because an open span
+ * overlaps every later window it comes back from every query. See the known
+ * gaps in CLAUDE.md.
+ */
+export function spanDuration(startIso: string, endIso: string | null, now: Date): Duration {
+  const start = new Date(startIso).getTime();
+
+  // endIso is bound to a parameter rather than read twice off an object, which
+  // is what lets the null check narrow the type. Testing `stop.departed_at`
+  // twice would not: TypeScript cannot know a property access returns the same
+  // value on the second read, so the narrowing is discarded and the only way
+  // out would be a cast.
+  const end = endIso === null ? now.getTime() : new Date(endIso).getTime();
+
+  return { ms: end - start, open: endIso === null };
+}
+
+/** A stop's duration. Open while the vehicle has not been seen to leave. */
+export function stopDuration(
+  stop: Pick<StopEvent, 'arrived_at' | 'departed_at'>,
+  now: Date,
+): Duration {
+  return spanDuration(stop.arrived_at, stop.departed_at, now);
+}
+
+/**
+ * A trip's duration. Open while the vehicle has not been seen to arrive.
+ *
+ * Same shape as a stop with different field names, which is the only reason
+ * both adapters exist rather than one. Keeping the field mapping here means a
+ * component never reaches for `ended_at` on one type and `departed_at` on the
+ * other.
+ */
+export function tripDuration(
+  trip: Pick<Trip, 'started_at' | 'ended_at'>,
+  now: Date,
+): Duration {
+  return spanDuration(trip.started_at, trip.ended_at, now);
+}
+
+/**
+ * A duration at two significant units: "45s", "6m 18s", "2h 14m", "9d 16h".
+ *
+ * Deliberately never collapses a large value into a vague one. A stop of
+ * 232 hours is the signature of a coverage gap being absorbed into a stop, and
+ * rendering it as "over a week" would hide exactly the thing worth seeing.
+ *
+ * Negative input is clamped to zero. It should be impossible — departure
+ * before arrival — and if it ever happens, "0s" is a less confusing lie than
+ * "-3m", while the row still appears for someone to notice.
+ */
+export function formatDuration(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+
+  if (days > 0) {
+    return `${days}d ${hours}h`;
+  }
+  if (hours > 0) {
+    return `${hours}h ${minutes}m`;
+  }
+  if (minutes > 0) {
+    return `${minutes}m ${seconds}s`;
+  }
+  return `${seconds}s`;
 }

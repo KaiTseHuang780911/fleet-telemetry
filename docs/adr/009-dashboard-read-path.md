@@ -182,3 +182,72 @@ or a fleet large enough that polling N endpoints is visible in the API's load �
 either makes SSE worth its complexity. A public URL forces decisions 1 and 3
 together. Fifteen or more endpoints makes codegen cheaper than the contract
 test.
+
+## Amendment, 2026-11-26: a response's row order is not part of the contract
+
+Added with slice 3d, the first screen to read two list endpoints and need both
+in the same order.
+
+### Context
+
+Five read endpoints carry an `ORDER BY`. Three are pinned by a Go test that
+fails if the order changes. Two are pinned by nothing.
+
+| Endpoint | SQL order | Pinned by a test |
+| --- | --- | --- |
+| `/v1/fleet/latest` | `last_reported_at DESC NULLS LAST` | `TestFleetLatestOrdersMostRecentlyActiveFirstAndSilentLast` |
+| `/v1/vehicles/{id}/positions` | `recorded_at` | `TestListPositionsReturnsOldestFirst` |
+| `/v1/vehicles/{id}/days` | `day DESC` | `TestListActiveDaysGroupsByDayNewestFirst` |
+| `/v1/vehicles/{id}/stops` | `arrived_at` | **no** |
+| `/v1/vehicles/{id}/trips` | `started_at DESC` | **no** |
+
+Neither README states any of these orders and no store doc comment does either,
+so a test is the only place three of them are written down. `contract_test.go`
+does not help: it pins each response's key set and which keys vanish on a zero
+value, which is a question about shape, not sequence.
+
+For stops and trips the order therefore exists only in the SQL text — real,
+observable from any client, and asserted by nothing. The two also disagree with
+each other, stops oldest-first and trips newest-first, and nothing in the repo
+records that either direction was chosen rather than typed.
+
+### Decision
+
+**The server keeps its clauses and the client sorts anyway.**
+`stopsChronological` and `tripsChronological` in `web/src/vehicle/route.ts` copy
+the array and sort it; `Vehicle.tsx` renders their output. No Go code changed —
+`trips.go:39` was not touched.
+
+The rule that follows, for both halves of the system: **a client may rely on a
+row order that a test pins, and must sort anything else itself.** Positions,
+days and the fleet board keep relying on the server — `toRouteLine` draws the
+route in array order and `pickDay` takes `days[0]`, both correct because a test
+fails if that order moves. Stops and trips do not get that trust until someone
+pins them.
+
+### Consequences
+
+- Each screen states the order it needs next to the code that needs it, instead
+  of inheriting it from a SQL clause three layers away.
+- An unpinned order can move under an ordinary refactor — a join added, a
+  `DISTINCT ON` swapped for a lateral, a `LIMIT` with a different tiebreak — and
+  a screen that depended on it would render a day's stops backwards with every
+  test still green. That is the failure this removes.
+- The sorts are pinned by tests, one of which asserts they do not mutate their
+  input. Sorting the array TanStack Query handed over would reorder the cached
+  array in place and change what every other component reading that query sees.
+- It is redundant work. Stops already arrive in the order the screen wants and
+  are sorted again. At tens of rows a day that is unmeasurable, and `Date.parse`
+  on an ISO string is the cheap part of rendering a table.
+- The alternative — document both clauses and pin them, making order a real part
+  of the contract — is the better long-term answer and is deliberately not taken
+  here. It is a larger change than a three-line sort and buys nothing until a
+  second consumer wants the same order.
+- None of this makes the existing clauses wrong or licenses removing them. They
+  are what keeps the client-side sorts redundant rather than load-bearing.
+
+**What would make us revisit.** A second consumer of `/stops` or `/trips`
+needing the same order, at which point pinning it server-side is cheaper than
+sorting in two places. Or pagination on either endpoint: a `LIMIT` makes order
+part of *which* rows come back, and a client cannot sort rows it was never sent,
+so order would have to become a promise.

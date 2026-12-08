@@ -114,9 +114,9 @@ Phase 3 hardening has started ahead of 2f closing: ESLint is in and wired into
 device, but **are not on CI** — that job is designed and undecided. Sentry is not started.
 Phase 5 (NL query) is untouched.
 
-**Phase 4 is under way. Slices 3a, 3b and 3c are done** (3a 2026-11-05, 3b and 3c
-2026-11-10). `/web` is a real Vite + React + TypeScript app with **107 tests** across
-eight files, three screens and hash routing. Remaining: **3d** stops and trips tables,
+**Phase 4 is under way. Slices 3a, 3b, 3c and 3d are done** (3a 2026-11-05, 3b and 3c
+2026-11-10, 3d 2026-11-13). `/web` is a real Vite + React + TypeScript app with
+**118 tests** across eight files, three screens and hash routing. Remaining:
 **3e** charts (Recharts, deliberately not installed yet).
 
 - **3a, the fleet board.** Every vehicle with its newest position, polled. Two endpoints
@@ -127,11 +127,20 @@ eight files, three screens and hash routing. Remaining: **3d** stops and trips t
   measurement corpus with a one-day default reads as broken whenever the phone was quiet.
 - **3c, the vehicle route map.** One vehicle, one day, MapLibre, with both detectors'
   stops as coloured pins and a day picker. The day is in the URL.
+- **3d, the stops and trips tables.** Both under the map on the vehicle screen, with
+  durations, and open spans rendered at full size rather than hidden. One endpoint was
+  already there: `GET /v1/vehicles/{id}/trips`. The table captions carry the two things
+  that otherwise read as bugs — stops window on *overlap*, so an open stop comes back
+  from every later day, and trip distances come from the **unfiltered** position stream,
+  which is why sub-minute trips appear.
 
 Decisions: **ADR-009** (dev proxy over CORS, polling over push, no auth while local,
-`DERIVE_INTERVAL_MS=60000`), **ADR-010** (hand-rolled hash routing, ~40 lines, over a
-router dependency — and hash over History API so hosting stays unconstrained), **ADR-011**
-(OpenStreetMap raster tiles, no API key).
+`DERIVE_INTERVAL_MS=60000`, and the 2026-11-26 amendment: **a response's row order is not
+part of the contract** — a client may rely on an order a test pins and must sort anything
+else itself, which is why `/stops` and `/trips` are sorted in `web/src/vehicle/route.ts`),
+**ADR-010** (hand-rolled hash routing, ~40 lines, over a router dependency — and hash
+over History API so hosting stays unconstrained), **ADR-011** (OpenStreetMap raster
+tiles, no API key).
 
 **MapLibre is lazy-loaded and must stay that way.** It is ~1 MB raw / 290 kB gzipped, by
 far the largest thing in `/web`. Imported statically it took the initial bundle from

@@ -8,6 +8,7 @@ import type {
   ReconciliationDetail,
   ReconciliationSummary,
   StopEvent,
+  Trip,
 } from './types';
 
 /**
@@ -32,6 +33,8 @@ export const queryKeys = {
     ['vehicle', id, 'positions', w.from.toISOString(), w.to.toISOString()] as const,
   vehicleStops: (id: string, w: TimeWindow) =>
     ['vehicle', id, 'stops', w.from.toISOString(), w.to.toISOString()] as const,
+  vehicleTrips: (id: string, w: TimeWindow) =>
+    ['vehicle', id, 'trips', w.from.toISOString(), w.to.toISOString()] as const,
 } as const;
 
 /**
@@ -159,6 +162,35 @@ export function useVehicleStops(
     queryFn: () =>
       apiGet<StopEvent[]>(
         `/vehicles/${encodeURIComponent(vehicleId)}/stops`,
+        windowParams(timeWindow),
+      ),
+    ...historyQueryOptions,
+  });
+}
+
+/**
+ * Trips overlapping a window.
+ *
+ * Overlapping like stops, so a trip that began before the window and is still
+ * running comes back — which is what makes an open trip visible rather than
+ * silently excluded.
+ *
+ * **The order this arrives in is not a promise.** The server happens to return
+ * trips newest-first and stops oldest-first, and neither is documented in the
+ * README, pinned by contract_test.go, or asserted by any store test. The
+ * screen sorts what it gets rather than relying on either.
+ */
+export function useVehicleTrips(
+  vehicleId: string,
+  timeWindow: TimeWindow,
+  enabled: boolean,
+): UseQueryResult<Trip[], Error> {
+  return useQuery({
+    enabled,
+    queryKey: queryKeys.vehicleTrips(vehicleId, timeWindow),
+    queryFn: () =>
+      apiGet<Trip[]>(
+        `/vehicles/${encodeURIComponent(vehicleId)}/trips`,
         windowParams(timeWindow),
       ),
     ...historyQueryOptions,

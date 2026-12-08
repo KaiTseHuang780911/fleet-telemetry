@@ -4,7 +4,7 @@
  */
 
 import type { TimeWindow } from '../api/client';
-import type { MatchedStopPair, StopEvent } from '../api/types';
+import type { MatchedStopPair } from '../api/types';
 
 /** The window the screen is looking at. */
 export type WindowOption = '24h' | '7d' | '30d' | 'all';
@@ -50,68 +50,6 @@ export function windowFor(option: WindowOption, now: Date): TimeWindow {
     return { from: new Date(0), to: now };
   }
   return { from: new Date(now.getTime() - hours * 60 * 60 * 1000), to: now };
-}
-
-/** How long a stop lasted, and whether it is still running. */
-export interface StopDuration {
-  ms: number;
-  /** True when the vehicle arrived and the server never saw it leave. */
-  open: boolean;
-}
-
-/**
- * A stop's duration.
- *
- * An open stop — `departed_at` null — is measured to now and flagged rather
- * than skipped. Those are not a rendering edge case here, they are the bug this
- * screen is meant to make visible: one derived stop has been open since
- * 2026-09-17, and because an open stop overlaps every later window it comes
- * back from every query. See the known gaps in CLAUDE.md.
- */
-export function stopDuration(
-  stop: Pick<StopEvent, 'arrived_at' | 'departed_at'>,
-  now: Date,
-): StopDuration {
-  const arrived = new Date(stop.arrived_at).getTime();
-
-  // Bound to a local so the null check narrows the type. Testing
-  // `stop.departed_at` twice would not: TypeScript cannot know a property
-  // access returns the same value on the second read, so the narrowing is
-  // discarded and the only way out would be a cast.
-  const departed = stop.departed_at;
-  const end = departed === null ? now.getTime() : new Date(departed).getTime();
-
-  return { ms: end - arrived, open: departed === null };
-}
-
-/**
- * A duration at two significant units: "45s", "6m 18s", "2h 14m", "9d 16h".
- *
- * Deliberately never collapses a large value into a vague one. A stop of
- * 232 hours is the signature of a coverage gap being absorbed into a stop, and
- * rendering it as "over a week" would hide exactly the thing worth seeing.
- *
- * Negative input is clamped to zero. It should be impossible — departure
- * before arrival — and if it ever happens, "0s" is a less confusing lie than
- * "-3m", while the row still appears for someone to notice.
- */
-export function formatDuration(ms: number): string {
-  const total = Math.max(0, Math.round(ms / 1000));
-  const days = Math.floor(total / 86400);
-  const hours = Math.floor((total % 86400) / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const seconds = total % 60;
-
-  if (days > 0) {
-    return `${days}d ${hours}h`;
-  }
-  if (hours > 0) {
-    return `${hours}h ${minutes}m`;
-  }
-  if (minutes > 0) {
-    return `${minutes}m ${seconds}s`;
-  }
-  return `${seconds}s`;
 }
 
 /**

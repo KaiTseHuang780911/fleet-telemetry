@@ -2,14 +2,12 @@ import { useMemo, useState } from 'react';
 
 import { useReconciliation, useReconciliationDetail } from '../api/queries';
 import type { MatchedStopPair, StopEvent } from '../api/types';
-import { formatCoords, formatTimestamp } from '../format';
+import { formatCoords, formatDuration, formatTimestamp, stopDuration } from '../format';
 import {
   byWorstAgreement,
   DEFAULT_WINDOW,
-  formatDuration,
   formatSignedSeconds,
   signedMeanSeconds,
-  stopDuration,
   WINDOW_LABELS,
   WINDOW_OPTIONS,
   windowFor,

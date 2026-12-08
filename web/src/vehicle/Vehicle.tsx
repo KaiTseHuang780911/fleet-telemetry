@@ -5,9 +5,16 @@ import {
   useVehicleDays,
   useVehiclePositions,
   useVehicleStops,
+  useVehicleTrips,
 } from '../api/queries';
-import type { ActiveDay, StopEvent } from '../api/types';
-import { formatTimestamp } from '../format';
+import type { ActiveDay, StopEvent, Trip } from '../api/types';
+import {
+  formatCoords,
+  formatDuration,
+  formatTimestamp,
+  stopDuration,
+  tripDuration,
+} from '../format';
 import { hrefFor } from '../routes';
 /**
  * Loaded on demand, not with the app.
@@ -28,6 +35,8 @@ import {
   formatDistance,
   pickDay,
   routeDistanceMeters,
+  stopsChronological,
+  tripsChronological,
   type DayKey,
 } from './route';
 
@@ -68,12 +77,20 @@ export function Vehicle({
 
   const positions = useVehiclePositions(vehicleId, timeWindow, hasDay);
   const stops = useVehicleStops(vehicleId, timeWindow, hasDay);
+  const trips = useVehicleTrips(vehicleId, timeWindow, hasDay);
 
   const fixes = useMemo(() => positions.data?.positions ?? [], [positions.data]);
-  const stopList = useMemo(() => stops.data ?? [], [stops.data]);
+  const stopList = useMemo(() => stopsChronological(stops.data ?? []), [stops.data]);
+  const tripList = useMemo(() => tripsChronological(trips.data ?? []), [trips.data]);
   const distance = useMemo(() => routeDistanceMeters(fixes), [fixes]);
 
-  const error = days.error ?? positions.error ?? stops.error;
+  // Read once per render, not memoised on []: a frozen `now` would keep
+  // rendering an open stop's running total from whenever the screen mounted.
+  // One variable rather than one per table, so the stops and the trips are
+  // measured against the same instant.
+  const now = new Date();
+
+  const error = days.error ?? positions.error ?? stops.error ?? trips.error;
 
   return (
     <>
@@ -128,7 +145,8 @@ export function Vehicle({
             reconciliation screen measures.
           </p>
 
-          <StopList stops={stopList} />
+          <StopList stops={stopList} now={now} />
+          <TripList trips={tripList} now={now} />
 
           {fixes.length === 0 && !positions.isPending && (
             <p className="empty">No fixes on this day.</p>
@@ -172,8 +190,10 @@ function DayPicker({
 
 function StopList({
   stops,
+  now,
 }: {
   stops: StopEvent[];
+  now: Date;
 }): React.JSX.Element | null {
   if (stops.length === 0) {
     return null;
@@ -184,12 +204,19 @@ function StopList({
       <h2>
         Stops <span className="count">{stops.length}</span>
       </h2>
+      <p className="caption">
+        Both detectors, interleaved. A stop that began before this day or has not ended yet
+        appears here too — the API windows on overlap, not containment, so an open stop comes
+        back from every day after it.
+      </p>
       <table>
         <thead>
           <tr>
             <th>Source</th>
             <th>Arrived</th>
             <th>Departed</th>
+            <th>Duration</th>
+            <th>Location</th>
           </tr>
         </thead>
         <tbody>
@@ -213,10 +240,95 @@ function StopList({
                   formatTimestamp(s.departed_at)
                 )}
               </td>
+              <td className="num">
+                <Span duration={stopDuration(s, now)} />
+              </td>
+              <td className="coords">{formatCoords(s.lat, s.lon)}</td>
             </tr>
           ))}
         </tbody>
       </table>
     </section>
+  );
+}
+
+/**
+ * The day's trips.
+ *
+ * No source column: every trip in the database is derived. The device reports
+ * positions and stops, never trips — ADR-002 puts trip reconstruction entirely
+ * on the server — so a column reading "derived" on every row would be noise.
+ * The caption says it instead.
+ */
+function TripList({
+  trips,
+  now,
+}: {
+  trips: Trip[];
+  now: Date;
+}): React.JSX.Element | null {
+  if (trips.length === 0) {
+    return null;
+  }
+
+  return (
+    <section>
+      <h2>
+        Trips <span className="count">{trips.length}</span>
+      </h2>
+      <p className="caption">
+        Server-derived only — the device never reports trips. Distances come from the{' '}
+        <strong>unfiltered</strong> position stream, so a low-accuracy fix that could not
+        anchor a stop still contributes metres here. That is why very short trips appear:
+        they are GPS scatter between two stops, not journeys. Deliberate, and pinned by a
+        test — see ADR-012.
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>Started</th>
+            <th>Ended</th>
+            <th>Duration</th>
+            <th>Distance</th>
+          </tr>
+        </thead>
+        <tbody>
+          {trips.map((t) => (
+            <tr key={t.id}>
+              <td className="stamp">{formatTimestamp(t.started_at)}</td>
+              <td className="stamp">
+                {t.ended_at === null ? (
+                  <span className="open-stop">still running</span>
+                ) : (
+                  formatTimestamp(t.ended_at)
+                )}
+              </td>
+              <td className="num">
+                <Span duration={tripDuration(t, now)} />
+              </td>
+              <td className="num">{formatDistance(t.distance_m)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+/**
+ * A duration, marked when the span never closed.
+ *
+ * Shown at full size rather than hidden or greyed: an open stop or trip is a
+ * known gap in the system, and a running total of 53 days is the clearest
+ * statement of it. See the known gaps in CLAUDE.md.
+ */
+function Span({ duration }: { duration: { ms: number; open: boolean } }): React.JSX.Element {
+  if (!duration.open) {
+    return <span>{formatDuration(duration.ms)}</span>;
+  }
+  return (
+    <span className="open-stop" title="Never closed — still counting">
+      {formatDuration(duration.ms)} · open
+    </span>
   );
 }
