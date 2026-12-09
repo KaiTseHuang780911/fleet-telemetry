@@ -2,19 +2,25 @@
 
 [![CI](https://github.com/KaiTseHuang780911/fleet-telemetry/actions/workflows/ci.yml/badge.svg)](https://github.com/KaiTseHuang780911/fleet-telemetry/actions/workflows/ci.yml)
 
-An end-to-end telematics system. An Android driver app produces position and stop
-telemetry; a Go service ingests it into Postgres; a React dashboard and a
-natural-language query layer read it back.
+**GPS-verified field work.** A dispatcher assigns a job to a worker; the worker's phone
+receives it, reports position continuously, and records what the worker claims happened —
+en route, on site, working, done. The server keeps both streams and measures them against
+each other: *did the job happen where and when it was claimed?*
 
-Built as one coherent system rather than four unrelated demos — the mobile app is what
-generates the data everything else consumes.
+Roughly a small mixture of Jobber (create a job, assign it, track its status) and Samsara
+(continuous telemetry, trip history, route replay) — Jobber's verbs over Samsara's
+evidence. Built as one coherent system rather than four unrelated demos: the mobile app is
+what generates the data everything else consumes.
 
-> **Status — 2026-11-05.** Phases 1 and 2 are built and running against a real Android
-> phone, with seven weeks of tracking in Postgres. Phase 2 has one slice left, a signed
-> release build. Phase 4 is under way: three dashboard screens are up and reading live
-> data — the fleet board, reconciliation, and a per-vehicle route map.
-> The NL query layer is not started. Everything missing is listed under
-> [Gaps](#gaps), not quietly omitted.
+> **Status — 2026-12-09. The telemetry half is built; the work-management half is not.**
+> An Android app, a Go ingest service and a React dashboard are running against a real
+> phone, with seven weeks of tracking in Postgres and a measured reconciliation between
+> two independent stop detectors. There are **no jobs, no shifts and no workers in the
+> schema yet** — phases 6 through 10 add them, in the order given below.
+>
+> Phase 2 has one slice left (a signed release build) and phase 4 has one (charts). The NL
+> query layer is deliberately last. Everything missing is listed under [Gaps](#gaps), not
+> quietly omitted.
 
 ---
 
@@ -24,10 +30,26 @@ generates the data everything else consumes.
 |---|---|---|
 | 0 | Environment, repo, CI | Done |
 | 1 | Schema, ingestion, derivation, reconciliation | Done. CI green on Linux with the race detector and a real `SIGTERM` shutdown test |
-| 2 | Android driver app | Five of six slices done and **proven on hardware**. Slice 2f (EAS build to a signed APK) remains |
+| 2 | Android app | Five of six slices done and **proven on hardware**. Slice 2f (EAS build to a signed APK) remains |
 | 3 | Hardening | ESLint done. Maestro E2E flows written and passing against a USB device; the CI job for them is not written. Sentry not started |
-| 4 | Dashboard (`web/`) | Slices 3a, 3b and 3c done: Vite + React + TypeScript, hash routing, a fleet board, a reconciliation view and a per-vehicle route map on MapLibre, all reading live data through the dev proxy. 107 unit tests. Stops/trips tables (3d) and charts (3e) remain |
-| 5 | NL query layer | Not started |
+| 4 | Dashboard (`web/`) | Slices 3a–3d done: Vite + React + TypeScript, hash routing, a fleet board, a reconciliation view, a per-vehicle route map on MapLibre and the stops/trips tables, all reading live data through the dev proxy. **118 unit tests.** Charts (3e) remain |
+| 6 | Evidence rules | Not started. A stop closes on *silence*, a shift on *stationarity* — see below |
+| 7 | Shifts | Not started. On/off/break buttons, an off-shift privacy mode, an 8-hour backstop |
+| 8 | Identity | Not started. Per-device token, TLS, a real release keystore |
+| 9 | Jobs | Not started. `jobs` + `job_events`, a downstream poll, dispatcher assignment |
+| 10 | Claim vs evidence | Not started. Job reconciliation, estimate against actual |
+| 5 | NL query layer | Not started. Deliberately **after** 10 |
+| 11 | Planning | Not started. Routing for job scheduling, mobile-created jobs |
+
+**Why identity (8) comes before jobs (9).** Everything built so far is one-directional and
+device-authored, so the missing auth is a *deployment* problem. `GET /v1/devices/{id}/jobs`
+is the first endpoint that hands data **to** a named party, and with no identity any caller
+who guesses a device id reads that worker's assignments. That is a correctness problem, not
+a shipping problem.
+
+**Why the NL query layer is last.** "Which jobs ran long last week" is a far better
+demonstration than "where was the vehicle", and it should be written against the final
+schema rather than migrated onto it.
 
 Phase 2's slices: **1** durable offline outbox · **2** background location via a foreground
 service · **2c** on-device arrival detection · **2d** battery-aware sampling · **2e** route
@@ -43,7 +65,7 @@ were tested against, including the runs that went wrong.
 | Queue durability | 500 readings across two sessions, 500 distinct `reading_id`, **0 duplicates**. 250 of them survived a force-stop mid-queue |
 | Total transport failure | 151 readings held through ~90 minutes of every upload being rejected — **0 quarantined, 0 dropped** — then delivered on the reconnect trigger |
 | Sustained tracking | A 45-minute drive: 101 real fixes (7.5–352 m accuracy, up to 19.6 m/s) and three on-device stops, through the background task and the offline queue |
-| Reconciliation | 53 matched pairs across the full history, agreeing to **19.8 s and 19.9 m on average** (worst 119 s / 48 m), alongside 14 client-only and 16 derived-only stops |
+| Reconciliation | **75 matched pairs** across the full history, agreeing to **5.3 s and 1.2 m on average** — with **71 of the 75 identical in both time and place** — alongside 11 client-only and 3 derived-only stops. Re-derived 2026-11-12 after [ADR-012](docs/adr/012-detector-input-gates.md); re-read from the API 2026-12-09, unchanged. These figures move whenever derivation runs over new data *or* a detector changes, so they are quoted with a date and a pair count or not at all |
 | Battery (slice 2d) | Drain fell from **5.56 %/h to 3.06 %/h** over eleven days — 18 hours of tracking from full, up to 32.7. Holds after matching on fix rate |
 | Delivery under a real server fault | A batch the API answered `500` to for hours produced **20,913 rejected duplicates against 101 stored rows, and zero loss** |
 
@@ -269,10 +291,11 @@ is a known defect waiting for a reason to matter.
 
 | | |
 |---|---|
-| **Dashboard: stops/trips tables, charts** | Phase 4, slices 3d–3e. 3a–3c are built — fleet board, reconciliation view, route map. Recharts is not installed yet, deliberately, so it arrives with the slice that needs it. There is also no vehicle switcher on the map screen: reaching another vehicle means going back to the board |
+| **Jobs, shifts and workers** | Phases 6–10, and the largest gap here: the product's whole point is unbuilt. No `jobs` table, no `job_events`, no shift tracking, and no server→device channel of any kind — the system is one-directional today, with exactly one `POST` endpoint. Vehicle and worker are deliberately the same entity, so there is no separate worker model to build |
+| **Dashboard: charts** | Phase 4, slice 3e. 3a–3d are built — fleet board, reconciliation view, route map, stops/trips tables. Recharts is not installed yet, deliberately, so it arrives with the slice that needs it. There is also no vehicle switcher on the map screen: reaching another vehicle means going back to the board |
 | **Dashboard authentication** | None. It is local-only and must stay that way until there is one. A shared bearer token lands with TLS, not before — see ADR-009 |
 | **Derivation in production** | Scheduled in-process locally (`DERIVE_INTERVAL_MS=60000`), which is **not** the production answer: every API replica would duplicate the work. An external scheduler does not exist yet |
-| **NL query layer** | Phase 5. Tool calling over this API, with an eval suite |
+| **NL query layer** | Phase 5, scheduled after phase 10. Tool calling over this API, with an eval suite |
 | **Signed release build** | Slice 2f. The release keystore exists but is deliberately **not** wired into `build.gradle` yet: changing the signing key changes the app identity, which forces an uninstall and takes the SQLite outbox and device id with it. It gets switched deliberately, with an empty queue |
 | **TLS, and deleting `usesCleartextTraffic`** | The manifest flag must be *removed*, not narrowed, before anything ships. It is coupled to deploying the API, so it lands with that |
 | **Maestro on CI** | Two flows exist and pass against a USB device. An emulator job is designed but not written |
@@ -331,7 +354,11 @@ is a known defect waiting for a reason to matter.
   the mobile outbox and its delivery guarantees, 006 the Android/Expo accommodations, 007
   client-side arrival detection, 008 the battery measurements behind slice 2d, 009 how the
   dashboard reads the system, 010 its hand-rolled hash routing, 011 its map tiles and what
-  they leak
+  they leak, 012 why both stop detectors share their input gates and the +20.3 s bias that
+  proved they must. 013–017 are planned and will land before the code they govern
+- [`.claude/agents/`](.claude/agents/) — the subagent team that implements a slice: who
+  writes tests, who writes code, who is allowed to call something green, and why the
+  verifier has no write access
 - [`docs/BUILD_LOG.md`](docs/BUILD_LOG.md) — per-session notes on what was delegated to
   Claude Code, what it got wrong, and what was corrected by hand. Currently behind: the
   newest entry is 2026-09-18

@@ -13,8 +13,19 @@ changes, update it here rather than re-explaining in every session.
 
 ## What this is
 
-A fleet telemetry platform. An Android driver app reports position and stop events; a Go
-service ingests and stores them; a React dashboard and an LLM query layer read them back.
+**GPS-verified field work.** A dispatcher creates jobs and assigns them to workers; the
+worker's phone receives them, reports position continuously, and records what the worker
+claims happened — en route, on site, working, done. The server keeps both streams and
+measures them against each other: did the job happen where and when it was claimed?
+
+Roughly a small mixture of Jobber (create a job, assign it, track its status) and Samsara
+(continuous telemetry, trip history, route replay) — Jobber's verbs over Samsara's
+evidence.
+
+**Built today: the telemetry half only.** An Android app reports position and stop events;
+a Go service ingests them and derives trips and stops; a React dashboard reads them back
+and shows how far the device's detector and the server's disagree. There are no jobs, no
+shifts and no workers in the schema yet. The phase plan below is the order they arrive in.
 
 This is a portfolio project built to demonstrate production practices, not a toy. Prefer
 the boring, explainable choice over the clever one — every decision here has to survive
@@ -30,6 +41,7 @@ being questioned in a job interview.
 /internal/wire   Telemetry wire format, shared by /api and /sim
 /scripts         Database setup and reset SQL
 /docs/adr        Architecture decision records
+/.claude/agents  The subagent team that implements a slice — read its README first
 ```
 
 One Go module at the repo root (`github.com/KaiTseHuang780911/fleet-telemetry`) covers
@@ -105,6 +117,47 @@ Worth knowing before suggesting commands — this machine is not a typical Unix 
 ## Current phase
 
 <!-- Update this each session. -->
+
+**Where this is going, in order.** Settled 2026-12-09, after a scope review found that this
+file and the actual destination had diverged: it described a telemetry platform, and the
+goal is work verification.
+
+| phase | what | state |
+| --- | --- | --- |
+| 1 | server — schema, ingestion, derivation, reconciliation | **done** |
+| 2 | mobile — outbox, background location, arrival detection, maps | **2f left** |
+| 3 | hardening — lint, E2E, Sentry | partial |
+| 4 | dashboard | **3e left** |
+| 6 | **evidence rules** — silence closes a stop, stationarity closes a shift | next |
+| 7 | **shifts** — on/off/break buttons, privacy mode, the 8 h backstop | |
+| 8 | **identity** — per-device token, TLS, real release keystore | |
+| 9 | **jobs** — `jobs` + `job_events`, the downstream poll, dispatcher assign | |
+| 10 | **claim vs evidence** — job reconciliation, estimate against actual | |
+| 5 | NL query — moved *after* 10 deliberately | |
+| 11 | planning — routing for job scheduling, mobile-created jobs | |
+
+NL query moved because "which jobs ran long last week" is a far better demonstration than
+"where was the vehicle", and because it should be written against the final schema rather
+than migrated onto it.
+
+**Identity (8) before jobs (9), and that ordering is load-bearing.** Everything today is
+one-directional and device-authored, so the missing auth is a *deployment* problem.
+`GET /v1/devices/{id}/jobs` is the first endpoint that hands data **to** a named party, and
+with no identity any caller who guesses a device id reads that worker's assignments and can
+press their buttons. That is a correctness problem, not a shipping problem, and retrofitting
+auth under a working job flow is worse than laying it first. It is also small now that
+vehicle and worker are the same entity: a per-device token issued at registration, and TLS.
+No user table, no login screen, no roles.
+
+**ADRs are written before the code they govern:** 013 evidence not duration, 014 shifts and
+privacy mode, 015 device identity, 016 the server→device channel (poll, not push), 017 jobs
+as an event log. 018 (claim versus evidence) is written *with* phase 10, because it is a
+measurement decision and the first measurement is what teaches it.
+
+**From phase 6 on, each slice is a branch and a pull request**, not a commit straight to
+main. The review step now exists — see `.claude/agents/README.md` — and a PR is where it is
+visible. A commit on main says nothing about how it was reviewed.
+
 **Phase 2. Slices 1, 2, 2c, 2d and 2e are done and device-proven. Only 2f remains.**
 Phase 1 is complete (schema, ingestion with shed-load backpressure, derivation,
 reconciliation; CI green on Linux with the race detector and a real SIGTERM test).
@@ -112,7 +165,6 @@ reconciliation; CI green on Linux with the race detector and a real SIGTERM test
 Phase 3 hardening has started ahead of 2f closing: ESLint is in and wired into
 `npm run lint`; two Maestro E2E flows exist in `mobile/.maestro` and pass against a USB
 device, but **are not on CI** — that job is designed and undecided. Sentry is not started.
-Phase 5 (NL query) is untouched.
 
 **Phase 4 is under way. Slices 3a, 3b, 3c and 3d are done** (3a 2026-11-05, 3b and 3c
 2026-11-10, 3d 2026-11-13). `/web` is a real Vite + React + TypeScript app with
@@ -220,8 +272,8 @@ threshold on either side.
   mtime, and verify build-affecting changes in the *packaged* manifest or in bytecode
   (`javap -c`), not in the source file.
 
-**Next slice:** 2f, EAS Build to a signed APK. Google Play
-submission is deferred — no developer account yet.
+**Next slices:** close out 2f (EAS Build to a signed APK — Google Play submission is
+deferred, no developer account yet) and 3e (charts, Recharts). Then phase 6, on a branch.
 
 **Maps (slice 2e).** The route screen uses `expo-maps` (Google Maps, Android). The key is
 read from `GOOGLE_MAPS_API_KEY` in `mobile/.env` by `app.config.js` and never committed;
