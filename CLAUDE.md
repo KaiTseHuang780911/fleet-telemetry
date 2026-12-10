@@ -127,7 +127,7 @@ goal is work verification.
 | 1 | server — schema, ingestion, derivation, reconciliation | **done** |
 | 2 | mobile — outbox, background location, arrival detection, maps | **2f deferred** |
 | 3 | hardening — lint, E2E, Sentry | partial |
-| 4 | dashboard | **3e left** |
+| 4 | dashboard | **done** |
 | 6 | **evidence rules** — silence closes a stop, stationarity closes a shift | next |
 | 7 | **shifts** — on/off/break buttons, privacy mode, the 8 h backstop | |
 | 8 | **identity** — per-device token, TLS, real release keystore | |
@@ -172,10 +172,9 @@ Phase 3 hardening has started: ESLint is in and wired into
 `npm run lint`; two Maestro E2E flows exist in `mobile/.maestro` and pass against a USB
 device, but **are not on CI** — that job is designed and undecided. Sentry is not started.
 
-**Phase 4 is under way. Slices 3a, 3b, 3c and 3d are done** (3a 2026-11-05, 3b and 3c
-2026-11-10, 3d 2026-11-13). `/web` is a real Vite + React + TypeScript app with
-**118 tests** across eight files, three screens and hash routing. Remaining:
-**3e** charts (Recharts, deliberately not installed yet).
+**Phase 4 is complete. Slices 3a, 3b, 3c, 3d and 3e are done** (3a 2026-11-05, 3b and 3c
+2026-11-10, 3d 2026-11-13, 3e 2026-12-10). `/web` is a real Vite + React + TypeScript app
+with **170 tests** across fourteen files, three screens and hash routing.
 
 - **3a, the fleet board.** Every vehicle with its newest position, polled. Two endpoints
   landed with it: `GET /v1/fleet/latest` (one query, not N+1) and
@@ -191,6 +190,18 @@ device, but **are not on CI** — that job is designed and undecided. Sentry is 
   that otherwise read as bugs — stops window on *overlap*, so an open stop comes back
   from every later day, and trip distances come from the **unfiltered** position stream,
   which is why sub-minute trips appear.
+- **3e, the charts.** Two, both from data the screens already fetch, so no endpoint
+  changed. A **Δt histogram** on the reconciliation screen with fixed buckets
+  (`[0,1,5,15,30,60,120]`, half-open, on |Δt|), plus **Exact agreement** and
+  **Median |Δt|** cards — together they say what the means could not: 71 of 75 at zero
+  and 4 outliers, median 0 s against a mean of 5.3 s. And **daily activity bars** on the
+  vehicle screen, from `/days`, with absent days inserted at zero and coloured as silence,
+  because the endpoint omits a silent day rather than returning `fixes: 0`. Pure logic
+  lives in `reconciliation/histogram.ts` and `vehicle/activity.ts`; **Recharts renders no
+  SVG at all under jsdom** (`ResponsiveContainer` measures 0×0 and stubbing
+  `ResizeObserver`/`offsetWidth`/`getBoundingClientRect` does not change that), so the
+  numbers are tested where they are computed and the component tests assert only chrome,
+  captions and empty states. Do not try to assert on bars.
 
 Decisions: **ADR-009** (dev proxy over CORS, polling over push, no auth while local,
 `DERIVE_INTERVAL_MS=60000`, and the 2026-11-26 amendment: **a response's row order is not
@@ -205,6 +216,16 @@ far the largest thing in `/web`. Imported statically it took the initial bundle 
 82 kB gzipped to **374 kB**, paid by every visitor to two screens that have no map.
 `React.lazy` in `vehicle/Vehicle.tsx` puts it back to ~84 kB. A plain static import is a
 4x regression that nothing will warn you about except the build's chunk-size notice.
+
+**Recharts is lazy-loaded for the same reason**, measured 2026-12-10. It emits a shared
+`BarChart-*.js` chunk of 416 kB raw / **118.6 kB gzipped**, pulled in by both chart
+components. Behind `React.lazy` the initial bundle went 84.84 -> **85.50 kB gzipped**, a
+0.66 kB delta that is the two wrappers plus `histogram.ts` — which is in the initial chunk
+because the *screen* calls `medianAbsSeconds` and `exactAgreementCount` for its cards.
+`activity.ts` stays out entirely. Verify with `grep -c -i recharts` on `index-*.js`: it
+must be **0**, and 16 in `BarChart-*.js`. Note that 416 kB is under Vite's 500 kB warning
+threshold, so a static import here would **not** trip the notice that catches MapLibre.
+The grep is the check.
 
 The mobile app is at `/mobile`: Expo SDK 57, RN 0.86, TypeScript strict plus
 `noUncheckedIndexedAccess`. **241 unit tests across 16 files.** Slice 1 is the durable
@@ -242,8 +263,15 @@ threshold on either side.
   `**/*.ts(x)` — applied to every file they fail to load, because `eslint.config.js`
   itself is not in a tsconfig project.
 - No `@types/node`, so no `process` in `vite.config.ts`; the proxy target is a constant.
-- MapLibre GL and Recharts are in the fixed stack but **deliberately not installed yet** —
-  they arrive with the slices that use them.
+- MapLibre GL arrived with 3c and Recharts with 3e. **Both are lazy-loaded and must stay
+  that way** — see the MapLibre note above and the Recharts note beside it.
+- **The repo is LF throughout**, with `core.autocrlf=false` and no `.gitattributes`, so git
+  normalises nothing in either direction. A tool that writes CRLF — notably Python's default
+  text mode on Windows — turns a three-line edit into a whole-file diff. The tell is
+  `git diff --stat` and `git diff --stat --ignore-all-space` disagreeing wildly: 597 lines
+  against 51 means the code is fine and the endings are not. Measure with bytes
+  (`b.count(b'\r\n')`), not `grep -c $'\r'` — that pattern degenerates to an empty match in
+  some shells and reports every line as CRLF, which has now misled two separate checks.
 
 **Mobile toolchain notes (Windows):**
 - JDK 17 (Temurin) is installed and `JAVA_HOME` points at it. `_JAVA_OPTIONS` is
@@ -278,8 +306,8 @@ threshold on either side.
   mtime, and verify build-affecting changes in the *packaged* manifest or in bytecode
   (`javap -c`), not in the source file.
 
-**Next slice: 3e** (charts, Recharts). 2f is deferred, so 3e is the last thing before
-phase 6, which starts on a branch with ADR-013.
+**Next: phase 6**, on a branch, starting with ADR-013. 2f is deferred and 3e landed
+2026-12-10, so phases 1-4 are closed.
 
 **Maps (slice 2e).** The route screen uses `expo-maps` (Google Maps, Android). The key is
 read from `GOOGLE_MAPS_API_KEY` in `mobile/.env` by `app.config.js` and never committed;
@@ -454,12 +482,13 @@ data however long it runs.
   is outside the radius *and* moving, while the server's `detectStops` advances its anchor one
   sample at a time and recovers the stop. **The server is right there** — the device throws
   away a real stop. Fixing it is an algorithm change on the device and wants its own slice.
-- **The reconciliation screen's mean is now a poor summary of a bimodal distribution.**
-  71 of 75 pairs are at exactly zero and 4 are at 69–120 s, so `mean signed == mean abs`
-  (both 5.3 s) no longer means "systematic across all pairs" — it means every outlier points
-  one way. The screen's copy still reads that equality as pointing at a threshold, which was
-  true when written and is not now. A count of exactly-agreeing pairs, or a median, would fix
-  it; neither exists yet.
+- **The reconciliation screen's mean was a poor summary of a bimodal distribution. Closed by
+  3e, 2026-12-10.** 71 of 75 pairs are at exactly zero and 4 are at 69–120 s, so
+  `mean signed == mean abs` (both 5.3 s) never meant "systematic across all pairs" — it meant
+  every outlier points one way, which is the `foldFix` gap above. The screen said the former.
+  It now carries a Δt histogram, an **Exact agreement** card and a **Median |Δt|** card, and
+  the copy says outliers rather than thresholds. The means stay, because the contrast between
+  a mean of 5.3 s and a median of 0 s is the point.
 - **Seven client-only stops are unmatchable legacy.** They were recorded on-device under the
   old 90 s dwell threshold, below the server's 120 s, so nothing can pair them. Raising the
   device to 120 s only stops *new* ones; these age out rather than being deleted.

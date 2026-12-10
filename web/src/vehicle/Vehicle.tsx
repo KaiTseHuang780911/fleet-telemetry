@@ -28,6 +28,16 @@ import { hrefFor } from '../routes';
 const RouteMap = lazy(() =>
   import('./RouteMap').then((module) => ({ default: module.RouteMap })),
 );
+/**
+ * Loaded on demand too, for the same reason.
+ *
+ * Recharts is the second-largest dependency here after MapLibre, and the fleet
+ * board draws no chart. A static import puts it in the initial bundle for every
+ * visitor to every screen.
+ */
+const ActivityChart = lazy(() =>
+  import('./ActivityChart').then((module) => ({ default: module.ActivityChart })),
+);
 import {
   browserTimeZone,
   dayKeyOf,
@@ -151,6 +161,14 @@ export function Vehicle({
           {fixes.length === 0 && !positions.isPending && (
             <p className="empty">No fixes on this day.</p>
           )}
+
+          {/* Last, and deliberately: everything above is the selected day, and
+              this is the whole vehicle. One Suspense boundary per lazy
+              component — a suspending import with no boundary above it throws
+              instead of rendering a fallback. */}
+          <Suspense fallback={<div className="chart chart-loading">Loading chart…</div>}>
+            <ActivityChart days={days.data ?? []} />
+          </Suspense>
         </>
       )}
     </>

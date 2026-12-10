@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 
 import { useReconciliation, useReconciliationDetail } from '../api/queries';
 import type { MatchedStopPair, StopEvent } from '../api/types';
 import { formatCoords, formatDuration, formatTimestamp, stopDuration } from '../format';
+import { exactAgreementCount, medianAbsSeconds } from './histogram';
 import {
   byWorstAgreement,
   DEFAULT_WINDOW,
@@ -13,6 +14,19 @@ import {
   windowFor,
   type WindowOption,
 } from './stops';
+
+/**
+ * Loaded on demand, not with the app.
+ *
+ * Recharts is the second-largest dependency in this bundle after MapLibre, and
+ * the fleet board has no chart. Imported statically it rides along in the
+ * initial bundle for every visitor; behind lazy() it arrives with the screen
+ * that draws it, the same arrangement RouteMap has. See the note on RouteMap in
+ * vehicle/Vehicle.tsx.
+ */
+const DeltaHistogram = lazy(() =>
+  import('./DeltaHistogram').then((module) => ({ default: module.DeltaHistogram })),
+);
 
 /**
  * How well the two stop detectors agree.
@@ -40,6 +54,8 @@ export function Reconciliation(): React.JSX.Element {
     [detail.data],
   );
   const signedMean = useMemo(() => signedMeanSeconds(matched), [matched]);
+  const median = useMemo(() => medianAbsSeconds(matched), [matched]);
+  const exact = useMemo(() => exactAgreementCount(matched), [matched]);
 
   const error = summary.error ?? detail.error;
 
@@ -95,6 +111,24 @@ export function Reconciliation(): React.JSX.Element {
               label="Mean signed Δt"
               value={signedMean === null ? '—' : formatSignedSeconds(signedMean)}
             />
+            {/* Both of these describe the pairs that actually arrived, so they
+                are gated on the detail response rather than the summary.
+                Rendered early they would show a dash meaning "still loading"
+                where a dash means "no pairs", and the denominator below would
+                disagree with the rows the tables and the histogram show
+                whenever the server truncated the response. */}
+            {detail.data !== undefined && (
+              <>
+                <Card
+                  label="Exact agreement"
+                  value={matched.length === 0 ? '—' : `${exact} of ${matched.length}`}
+                />
+                <Card
+                  label="Median |Δt|"
+                  value={median === null ? '—' : `${median.toFixed(1)}s`}
+                />
+              </>
+            )}
           </div>
 
           <p className="note">
@@ -104,8 +138,13 @@ export function Reconciliation(): React.JSX.Element {
             Mean <strong>|Δt|</strong> is how far apart the two detectors are; the{' '}
             <strong>signed</strong> mean is whether they are apart in a consistent direction.
             Positive means the device declared the stop later than the server derived it. A
-            signed mean near zero with a large |Δt| is scatter; a signed mean close to |Δt| is
-            systematic, and points at a threshold rather than at noisy data.
+            signed mean near zero with a large |Δt| is scatter; a signed mean close to |Δt|
+            means every pair that disagrees disagrees in the same direction — which is not the
+            same as all the pairs being offset. Read both against the{' '}
+            <strong>median</strong> and the <strong>exact agreement</strong> count: on the live
+            corpus 71 of 75 pairs sit at exactly zero and four at 69–120 s, so the two means
+            come out equal because every <strong>outlier</strong> points one way. The histogram
+            below is that distribution.
           </p>
         </>
       )}
@@ -113,7 +152,9 @@ export function Reconciliation(): React.JSX.Element {
       {detail.data?.truncated === true && (
         <p className="warn-banner" role="alert">
           The server capped this response at 1000 rows, so the tables below are incomplete and
-          do not add up to the counts above. Narrow the window.
+          do not add up to the counts above. The median, the exact-agreement count and the
+          histogram are computed from the rows that arrived, so they describe a sample of this
+          window rather than the window. Narrow the window.
         </p>
       )}
 
@@ -122,6 +163,12 @@ export function Reconciliation(): React.JSX.Element {
       ) : (
         detail.data !== undefined && (
           <>
+            {/* One boundary per lazy component. Without it the suspending
+                import unwinds to the nearest boundary above — there is none,
+                so React would throw rather than show anything. */}
+            <Suspense fallback={<div className="chart chart-loading">Loading chart…</div>}>
+              <DeltaHistogram pairs={matched} />
+            </Suspense>
             <MatchedTable pairs={matched} />
             <UnmatchedTable
               title="Client only"

@@ -7,7 +7,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { ReconciliationDetail, ReconciliationSummary, StopEvent } from '../api/types';
+import type {
+  MatchedStopPair,
+  ReconciliationDetail,
+  ReconciliationSummary,
+  StopEvent,
+} from '../api/types';
 import { Reconciliation } from './Reconciliation';
 
 afterEach(() => {
@@ -72,6 +77,36 @@ function renderScreen(
     </QueryClientProvider>,
   );
   return fetchMock;
+}
+
+/** A matched pair whose two stops are real but uninteresting. */
+function matchedPair(id: string, deltaSeconds: number): MatchedStopPair {
+  return {
+    delta_seconds: deltaSeconds,
+    delta_meters: 0,
+    client: stop(`c-${id}`, '2026-10-01T00:00:00Z', '2026-10-01T00:10:00Z'),
+    derived: stop(`d-${id}`, '2026-10-01T00:00:00Z', '2026-10-01T00:10:00Z'),
+  };
+}
+
+/**
+ * The value shown on the card carrying this label.
+ *
+ * Reads the card's own text and strips the label, rather than reaching for a
+ * class name — the markup can be rearranged, the pairing of label and value
+ * cannot.
+ */
+function cardValue(label: string): string {
+  const card = screen.getByText(label).parentElement;
+  if (card === null) {
+    throw new Error(`card "${label}" has no container`);
+  }
+  return (card.textContent ?? '').replace(label, '').trim();
+}
+
+/** The whole screen as one whitespace-normalised string. */
+function screenText(): string {
+  return (document.body.textContent ?? '').replace(/\s+/g, ' ');
 }
 
 function sectionFor(name: RegExp): HTMLElement {
@@ -160,5 +195,84 @@ describe('Reconciliation', () => {
       const urls = fetchMock.mock.calls.map((call) => String(call[0]));
       expect(urls.some((u) => !u.includes('from=1970-01-01'))).toBe(true);
     });
+  });
+  it('counts the pairs that agree exactly, which no mean can express', async () => {
+    // 71 of 75 agreeing to the millisecond is a different system from 75 pairs
+    // averaging 5.3 s, and the means cannot tell the two apart. Note this is
+    // strictly delta_seconds === 0, not "under a second".
+    renderScreen(
+      {
+        ...EMPTY_DETAIL,
+        matched: [
+          matchedPair('1', 0),
+          matchedPair('2', 0),
+          matchedPair('3', 0),
+          matchedPair('4', 70),
+        ],
+      },
+      { ...SUMMARY, matched: 4, mean_delta_seconds: 17.5 },
+    );
+
+    expect(await screen.findByText('Exact agreement')).toBeDefined();
+    expect(cardValue('Exact agreement')).toMatch(/^3 of 4$/);
+  });
+
+  it('reports the median alongside the mean, which describes neither group', async () => {
+    // Three pairs at zero and one at 70 s: the median says the detectors agree,
+    // the mean says they are 17.5 s apart, and only the median describes the
+    // distribution. This is the contrast the slice exists for.
+    renderScreen(
+      {
+        ...EMPTY_DETAIL,
+        matched: [
+          matchedPair('1', 0),
+          matchedPair('2', 0),
+          matchedPair('3', 0),
+          matchedPair('4', 70),
+        ],
+      },
+      { ...SUMMARY, matched: 4, mean_delta_seconds: 17.5 },
+    );
+
+    expect(await screen.findByText('Median |Δt|')).toBeDefined();
+    // Either "0s" or "0.0s" — the formatting is not the point, the zero is.
+    expect(cardValue('Median |Δt|')).toMatch(/^0(\.0)?s$/);
+    expect(cardValue('Mean |Δt|')).toBe('17.5s');
+  });
+
+  it('shows a dash, not a zero, for the median when there are no pairs', async () => {
+    // A zero median on an empty window reads as perfect agreement. The signed
+    // mean card already does this.
+    renderScreen(EMPTY_DETAIL);
+
+    expect(await screen.findByText('Median |Δt|')).toBeDefined();
+    expect(cardValue('Median |Δt|')).toBe('—');
+  });
+
+  it('no longer claims the two means agreeing points at a threshold', async () => {
+    // A decision record in a test. The sentence was true when written and is
+    // now false: with 71 of 75 pairs at exactly zero, mean signed == mean abs
+    // means every *outlier* points one way, not that all pairs are offset.
+    // Restoring the old wording must fail loudly.
+    renderScreen({ ...EMPTY_DETAIL, matched: [matchedPair('1', 0)] }, { ...SUMMARY, matched: 1 });
+
+    // Anchored on a card that exists today, so this fails on the copy rather
+    // than on the new cards not being there yet.
+    await screen.findByText('Mean |Δt|');
+    const text = screenText();
+
+    expect(text).not.toContain(
+      'systematic, and points at a threshold rather than at noisy data',
+    );
+    expect(text).toMatch(/outlier/i);
+  });
+
+  it('puts the Δt histogram on the screen', async () => {
+    // Only that it is mounted and titled. Recharts draws no SVG in jsdom, so
+    // the bars are pinned in histogram.test.ts instead — see the note at the
+    // top of DeltaHistogram.test.tsx.
+    renderScreen({ ...EMPTY_DETAIL, matched: [matchedPair('1', 0)] }, { ...SUMMARY, matched: 1 });
+
+    expect(await screen.findByRole('heading', { name: /Δt/ })).toBeDefined();
   });
 });

@@ -292,4 +292,13 @@ describe('Vehicle', () => {
       expect(map.getAttribute('data-stops')).toBe('1');
     });
   });
+
+  it('puts the day-activity chart on the screen', async () => {
+    // Only that it is mounted and titled: Recharts draws no SVG under jsdom,
+    // so the bars and the filled gaps are pinned in activity.test.ts instead.
+    // See the note at the top of ActivityChart.test.tsx.
+    renderVehicle({ days: [day('2026-11-01', 138), day('2026-10-28', 764)] });
+
+    expect(await screen.findByRole('heading', { name: /activity/i })).toBeDefined();
+  });
 });

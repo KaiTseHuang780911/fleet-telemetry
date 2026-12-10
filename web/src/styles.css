@@ -378,3 +378,25 @@ a.label:hover {
   color: var(--muted);
   font-size: 13px;
 }
+
+/* ---- charts -------------------------------------------------------------- */
+
+/* Recharts' ResponsiveContainer measures its parent, so the parent is what
+   carries the height. A percentage height on the container with no sized
+   parent collapses the chart to nothing. */
+.chart {
+  height: 220px;
+  margin-top: 4px;
+}
+
+.chart-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 32px;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 13px;
+}
