@@ -30,7 +30,7 @@ what generates the data everything else consumes.
 |---|---|---|
 | 0 | Environment, repo, CI | Done |
 | 1 | Schema, ingestion, derivation, reconciliation | Done. CI green on Linux with the race detector and a real `SIGTERM` shutdown test |
-| 2 | Android app | Five of six slices done and **proven on hardware**. Slice 2f (EAS build to a signed APK) remains |
+| 2 | Android app | Five of six slices done and **proven on hardware**. Slice 2f (EAS build to a signed APK) is deferred — no release is planned, and signing one would break the map |
 | 3 | Hardening | ESLint done. Maestro E2E flows written and passing against a USB device; the CI job for them is not written. Sentry not started |
 | 4 | Dashboard (`web/`) | Slices 3a–3d done: Vite + React + TypeScript, hash routing, a fleet board, a reconciliation view, a per-vehicle route map on MapLibre and the stops/trips tables, all reading live data through the dev proxy. **118 unit tests.** Charts (3e) remain |
 | 6 | Evidence rules | Not started. A stop closes on *silence*, a shift on *stationarity* — see below |
@@ -53,7 +53,7 @@ schema rather than migrated onto it.
 
 Phase 2's slices: **1** durable offline outbox · **2** background location via a foreground
 service · **2c** on-device arrival detection · **2d** battery-aware sampling · **2e** route
-map with linked map/list selection · **2f** signed release build *(remaining)*.
+map with linked map/list selection · **2f** signed release build *(deferred)*.
 
 ## Proven on hardware
 
@@ -296,7 +296,7 @@ is a known defect waiting for a reason to matter.
 | **Dashboard authentication** | None. It is local-only and must stay that way until there is one. A shared bearer token lands with TLS, not before — see ADR-009 |
 | **Derivation in production** | Scheduled in-process locally (`DERIVE_INTERVAL_MS=60000`), which is **not** the production answer: every API replica would duplicate the work. An external scheduler does not exist yet |
 | **NL query layer** | Phase 5, scheduled after phase 10. Tool calling over this API, with an eval suite |
-| **Signed release build** | Slice 2f. The release keystore exists but is deliberately **not** wired into `build.gradle` yet: changing the signing key changes the app identity, which forces an uninstall and takes the SQLite outbox and device id with it. It gets switched deliberately, with an empty queue |
+| **Signed release build** | Slice 2f, deferred 2026-12-09. The release keystore exists but is deliberately **not** wired into `build.gradle`. Two costs, neither worth paying without a release to ship: the Google Maps key is restricted to the **debug** certificate, so a release build loses its map tiles silently, and the new app identity forces an uninstall that takes the SQLite outbox, the queued readings and the device id with it |
 | **TLS, and deleting `usesCleartextTraffic`** | The manifest flag must be *removed*, not narrowed, before anything ships. It is coupled to deploying the API, so it lands with that |
 | **Maestro on CI** | Two flows exist and pass against a USB device. An emulator job is designed but not written |
 | **Crash reporting** | Sentry, Phase 3. Not started |

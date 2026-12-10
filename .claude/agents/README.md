@@ -122,9 +122,36 @@ Reach for Fable per-slice when the problem is genuinely hard — the device-side
 
 ## What is mechanically enforced, and what is not
 
-Only one of these rules is enforced by tooling: **the verifier has no `Write`
-or `Edit` tool**, so it cannot alter what it is measuring. Everything else —
-who owns which files, the iteration counters, the escalation cases — is
-instruction, and holds because each agent's charter states it and the
-orchestrator checks. Worth knowing, rather than assuming the sandbox is doing
-work it is not.
+Three things are enforced by tooling. Everything else is instruction, and holds
+because each agent's charter states it and the orchestrator checks. Worth
+knowing, rather than assuming the sandbox is doing work it is not.
+
+**1. The verifier has no `Write` or `Edit` tool**, via its `tools:` frontmatter,
+so it cannot alter what it is measuring. `tools:` is the only per-agent
+restriction mechanism that exists.
+
+**2. `.claude/settings.json` denies the irreversible commands**, and asks before
+the ones that are sometimes right:
+
+| rule | why this project in particular |
+| --- | --- |
+| `Read`/`Edit(mobile/credentials/**)` | the release keystore and its password. Not backed up anywhere else — losing it means the app can never be updated |
+| `Read(**/.env)` | `mobile/.env` holds `GOOGLE_MAPS_API_KEY`. Keeping it out of a transcript is the cheapest way to keep it out of a commit |
+| `Bash(git push --force*)` | the commit history is part of what this project is showing |
+| `Bash(adb uninstall*)` — *ask* | uninstalling takes the SQLite outbox, the queued readings and the device id. A fresh device id registers a **second** vehicle and orphans all existing history |
+| `Bash(expo prebuild*)` — *ask* | `--clean` deletes `android/local.properties`, and writing it back wrongly is a documented afternoon lost (ADR-006) |
+
+**3. Nothing else.** Two limits are worth stating rather than discovering:
+
+- **Permission rules are session-global; they cannot be scoped per agent.** So
+  the ownership rule — coder may not edit a test — *cannot* be expressed as
+  `deny: ["Edit(**/*.test.ts)"]`, because that would equally block the
+  unit-tester, whose job is writing those files. It stays instruction.
+- **Path rules bind the `Read`/`Edit` tools, not Bash.** `Read(mobile/.env)`
+  is denied; `cat mobile/.env` is a Bash call and goes through Bash's own
+  rules. Coverage is partial by construction.
+
+A `PreToolUse` hook is where project code could run on every tool call, and it
+can deny outright. It is not used here for the ownership rule because **its
+payload carries no subagent identity** — a hook cannot tell the coder's write
+from the unit-tester's.

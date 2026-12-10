@@ -1,0 +1,23 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(rm -rf *)",
+      "Bash(rm -fr *)",
+      "Bash(git push --force*)",
+      "Bash(git push -f *)",
+      "Bash(dropdb*)",
+      "Read(mobile/credentials/**)",
+      "Edit(mobile/credentials/**)",
+      "Read(.env)",
+      "Read(mobile/.env)",
+      "Read(web/.env)"
+    ],
+    "ask": [
+      "Bash(git reset --hard*)",
+      "Bash(git clean -f*)",
+      "Bash(adb uninstall*)",
+      "Bash(npx expo prebuild*)",
+      "Bash(expo prebuild*)"
+    ]
+  }
+}

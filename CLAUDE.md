@@ -125,7 +125,7 @@ goal is work verification.
 | phase | what | state |
 | --- | --- | --- |
 | 1 | server — schema, ingestion, derivation, reconciliation | **done** |
-| 2 | mobile — outbox, background location, arrival detection, maps | **2f left** |
+| 2 | mobile — outbox, background location, arrival detection, maps | **2f deferred** |
 | 3 | hardening — lint, E2E, Sentry | partial |
 | 4 | dashboard | **3e left** |
 | 6 | **evidence rules** — silence closes a stop, stationarity closes a shift | next |
@@ -158,11 +158,17 @@ measurement decision and the first measurement is what teaches it.
 main. The review step now exists — see `.claude/agents/README.md` — and a PR is where it is
 visible. A commit on main says nothing about how it was reviewed.
 
-**Phase 2. Slices 1, 2, 2c, 2d and 2e are done and device-proven. Only 2f remains.**
+**Phase 2. Slices 1, 2, 2c, 2d and 2e are done and device-proven. 2f is deferred
+indefinitely — decided 2026-12-09.** There is no Play Store release planned, so a
+release-signed APK buys nothing today, and signing one costs two things: the Google Maps
+key is restricted to the **debug** certificate, so the map would silently lose its tiles
+with nothing in logcat, and the new app identity forces an uninstall that takes the SQLite
+outbox, the queued readings and the device id with it. Revisit when a release is actually
+wanted; the keystore is already generated and waiting.
 Phase 1 is complete (schema, ingestion with shed-load backpressure, derivation,
 reconciliation; CI green on Linux with the race detector and a real SIGTERM test).
 
-Phase 3 hardening has started ahead of 2f closing: ESLint is in and wired into
+Phase 3 hardening has started: ESLint is in and wired into
 `npm run lint`; two Maestro E2E flows exist in `mobile/.maestro` and pass against a USB
 device, but **are not on CI** — that job is designed and undecided. Sentry is not started.
 
@@ -272,8 +278,8 @@ threshold on either side.
   mtime, and verify build-affecting changes in the *packaged* manifest or in bytecode
   (`javap -c`), not in the source file.
 
-**Next slices:** close out 2f (EAS Build to a signed APK — Google Play submission is
-deferred, no developer account yet) and 3e (charts, Recharts). Then phase 6, on a branch.
+**Next slice: 3e** (charts, Recharts). 2f is deferred, so 3e is the last thing before
+phase 6, which starts on a branch with ADR-013.
 
 **Maps (slice 2e).** The route screen uses `expo-maps` (Google Maps, Android). The key is
 read from `GOOGLE_MAPS_API_KEY` in `mobile/.env` by `app.config.js` and never committed;
