@@ -228,8 +228,17 @@ function foldFix(
 ): StopState {
   const anchor = state.anchor;
 
-  // Still near the anchor: the stop continues, or begins.
-  if (anchor && distanceM(anchor, fix) <= thresholds.radiusM) {
+  // A stop is evidence of presence, so presence has to keep being evidenced.
+  // `lastInsideAt` is the last fix that evidenced it, so a silence longer than
+  // `maxGapMs` since then ends the stop however close this fix lands to the
+  // anchor. Without this test the gap was absorbed into the dwell: a reported
+  // stop of 232h 38m built from two fixes nine days apart. See ADR-013.
+  const stale =
+    state.lastInsideAt !== null && fix.at - state.lastInsideAt > thresholds.maxGapMs;
+
+  // Still near the anchor, and still being seen there: the stop continues, or
+  // begins.
+  if (!stale && anchor && distanceM(anchor, fix) <= thresholds.radiusM) {
     const dwell = fix.at - anchor.at;
 
     if (!state.openStop && dwell >= thresholds.minDwellMs) {
@@ -251,8 +260,11 @@ function foldFix(
     return { ...state, lastInsideAt: fix.at };
   }
 
-  // Outside the radius, or there was no anchor. Either way this fix starts a
-  // new candidate — but first, close whatever was open.
+  // Outside the radius, stale, or there was no anchor. Either way this fix
+  // starts a new candidate — but first, close whatever was open. If no stop had
+  // been reported yet there is nothing to close, so a stale gap simply resets
+  // the candidate and emits nothing (ADR-013): the dwell starts again after the
+  // silence rather than counting across it.
   if (state.openStop) {
     emissions.push({
       kind: 'departed',

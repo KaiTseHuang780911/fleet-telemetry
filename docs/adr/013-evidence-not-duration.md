@@ -158,6 +158,20 @@ to whatever the implementation happened to do.
   to measure it after the re-derivation rather than guess the shape now. If it
   is ugly, the answer is a minimum distance on `detectTrips`, which is its own
   decision.
+- **The device keeps no window, so one asymmetry survives this change.** Point 4
+  is about a cluster running to the end of a derivation *window*, and the
+  on-device detector is incremental — it has no window. A device that goes
+  silent therefore leaves its stop open and emits nothing until the next fix
+  arrives, which then closes it at `lastInsideAt`. The server will close such a
+  stop as stale; the device will not, until it hears something. That is what
+  "incremental" means rather than a defect in this slice, but it is the one
+  place the two detectors are no longer symmetric, and it is probably answered
+  by phase 7's 8 h backstop rather than here.
+- **`StopMaxGap = 0` means "split everything", not "disabled".** Every gap then
+  exceeds it, no cluster grows past one sample, and no stops are derived at all.
+  `TripGapDuration` has always had the same property, so this is consistent
+  rather than new — but the knob reads as though 0 might turn the rule off, and
+  it does the opposite.
 - **It cannot be rolled back silently.** `ReplaceDerived` deletes and reinserts
   a window, so re-deriving under the old constants restores the old shape — but
   client-side stops are *reported*, not derived, and a device shipping the new

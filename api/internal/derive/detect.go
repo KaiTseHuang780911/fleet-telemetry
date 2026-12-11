@@ -159,7 +159,6 @@ func Detect(vehicleID uuid.UUID, samples []store.Sample, cfg Config, opts ...Det
 	for _, opt := range opts {
 		opt(&o)
 	}
-	_ = o // consumed by detectStops once ADR-013's rule lands
 	out := Result{Trips: []store.Trip{}, Stops: []store.StopEvent{}}
 	if len(samples) < 2 {
 		// A single sample says where a vehicle was, never that it went
@@ -167,7 +166,7 @@ func Detect(vehicleID uuid.UUID, samples []store.Sample, cfg Config, opts ...Det
 		return out
 	}
 
-	stops := detectStops(vehicleID, samples, cfg)
+	stops := detectStops(vehicleID, samples, cfg, o.windowEnd)
 	trips := detectTrips(vehicleID, samples, stops, cfg)
 
 	// Attach each stop to the trip that arrived at it: the latest trip ending
@@ -211,7 +210,11 @@ func Detect(vehicleID uuid.UUID, samples []store.Sample, cfg Config, opts ...Det
 // A centroid drifts: each new sample pulls it slightly, so a vehicle creeping
 // forward can stay "within radius" indefinitely and a slow crawl reads as a
 // stop. A fixed anchor cannot drift.
-func detectStops(vehicleID uuid.UUID, samples []store.Sample, cfg Config) []store.StopEvent {
+//
+// windowEnd is when the derivation window closes, or the zero Time when the
+// caller did not say. It only decides whether a cluster running to the last
+// sample is still open or merely stale. See ADR-013.
+func detectStops(vehicleID uuid.UUID, samples []store.Sample, cfg Config, windowEnd time.Time) []store.StopEvent {
 	stops := []store.StopEvent{}
 
 	// Gate the input before clustering, not after. A sample too imprecise to
@@ -238,7 +241,18 @@ func detectStops(vehicleID uuid.UUID, samples []store.Sample, cfg Config) []stor
 
 		anchor := samples[i]
 		j := i + 1
-		for j < len(samples) && distanceM(anchor.Lat, anchor.Lon, samples[j].Lat, samples[j].Lon) <= cfg.StopRadiusM {
+
+		// Two tests, not one. Distance says the vehicle is still in the same
+		// place; the gap test says we are still being told so. Without the
+		// second, a silence between two usable samples inside the radius was
+		// absorbed into the dwell — a device quiet for 207.9 h came back 3 m
+		// from its anchor and the whole fortnight became one stop. The gap is
+		// measured between consecutive *usable* samples because that is the
+		// stream clustering reads: a fix too imprecise to place inside a 50 m
+		// radius is not evidence the vehicle is still there either. ADR-013.
+		for j < len(samples) &&
+			samples[j].RecordedAt.Sub(samples[j-1].RecordedAt) <= cfg.StopMaxGap &&
+			distanceM(anchor.Lat, anchor.Lon, samples[j].Lat, samples[j].Lon) <= cfg.StopRadiusM {
 			j++
 		}
 
@@ -251,9 +265,22 @@ func detectStops(vehicleID uuid.UUID, samples []store.Sample, cfg Config) []stor
 
 			// The cluster ran to the end of the window, so the vehicle may
 			// still be there. Leaving departed_at nil says "not known to have
-			// left" rather than inventing a departure at the last sample.
+			// left" rather than inventing a departure at the last sample —
+			// but only while the evidence is fresh. "Still there" is a claim
+			// about the present, and a fix older than StopMaxGap does not
+			// support it, which is how two stops anchored to 40-day-old fixes
+			// stayed open in live data.
+			//
+			// A zero windowEnd means the caller did not say when the window
+			// ends, and gets the pre-ADR-013 answer: reaching the last sample
+			// is enough. Freshness is measured against the window end rather
+			// than wall-clock now, so re-deriving a past window leaves a stop
+			// open at that window's edge — the only thing that window's
+			// evidence can support. ADR-013.
+			stale := !windowEnd.IsZero() && windowEnd.Sub(last.RecordedAt) > cfg.StopMaxGap
+
 			var departedAt *time.Time
-			if j < len(samples) {
+			if j < len(samples) || stale {
 				departedAt = &departed
 			}
 

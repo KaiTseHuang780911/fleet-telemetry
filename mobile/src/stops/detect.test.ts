@@ -379,7 +379,11 @@ describe('gap staleness', () => {
     const silence = 748_440_000; // 207.9 h in ms
     const fixes = [
       fix({ at: BASE }), // arrival, and then the device goes quiet
-      ...parked(silence, silence + 200_000, 60_000, north(DEPOT, 3)),
+      // Back, 3 m from the anchor, and parked there long enough to be its own
+      // stop. The span must stay an exact multiple of the cadence: `parked`
+      // steps `t <= toMs`, so 200_000 at a 60_000 cadence would stop at
+      // 180_000 and the departedAt below would name a fix that does not exist.
+      ...parked(silence, silence + 180_000, 60_000, north(DEPOT, 3)),
       // The 58 m fix that finally closed it: outside the 50 m radius.
       fix({ at: BASE + silence + 260_000, speedMps: 4, ...north(DEPOT, 58) }),
     ];
@@ -391,7 +395,7 @@ describe('gap staleness', () => {
     const [departed] = departures(emissions);
     expect(departed).toMatchObject({
       arrivedAt: BASE + silence,
-      departedAt: BASE + silence + 200_000,
+      departedAt: BASE + silence + 180_000,
     });
     expect((departed?.departedAt ?? 0) - (departed?.arrivedAt ?? 0)).toBeLessThan(
       DEFAULT_STOP_THRESHOLDS.maxGapMs + 600_000,
