@@ -247,3 +247,174 @@ describe('thresholds', () => {
     expect(DEFAULT_STOP_THRESHOLDS.radiusM).toBe(50);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Gap staleness (ADR-013)
+//
+// A stop is evidence of presence, not an absence of departure. `foldFix`
+// advanced `lastInsideAt` on any fix inside the radius however stale, so a
+// device that went quiet and came back to the same spot had the whole silence
+// absorbed into the stop: a reported client stop of 232h 38m where the vehicle
+// was observed twice, nine days apart.
+//
+// This is ADR-013 point 2 — the same rule and the same constant as the
+// server's StopMaxGap. A staleness rule applied on one side only manufactures
+// disagreement in stop_event_matches that measures nothing (ADR-012).
+// ---------------------------------------------------------------------------
+
+/**
+ * Narrows to the departed variant so `departedAt` is reachable without a cast.
+ *
+ * `flatMap` with a ternary rather than `filter`, because TypeScript narrows the
+ * union inside the ternary but does not narrow through `filter` without a
+ * hand-written type predicate.
+ */
+function departures(emissions: StopEmission[]) {
+  return emissions.flatMap((e) => (e.kind === 'departed' ? [e] : []));
+}
+
+function arrivals(emissions: StopEmission[]) {
+  return emissions.flatMap((e) => (e.kind === 'arrived' ? [e] : []));
+}
+
+describe('gap staleness', () => {
+  // The constant itself, pinned: it is the fifth gate the two detectors share
+  // by construction. The server's half of this assertion is
+  // TestDefaultConfigSharesFiveGatesWithTheDevice in api/internal/derive.
+  it('keeps maxGapMs equal to the server StopMaxGap of 10 minutes', () => {
+    expect(DEFAULT_STOP_THRESHOLDS.maxGapMs).toBe(600_000);
+  });
+
+  it('splits a reported stop when the gap between fixes exceeds maxGapMs', () => {
+    const fixes = [...parked(0, 200_000), ...parked(1_400_000, 1_600_000)];
+    const { emissions, state } = run(fixes);
+
+    expect(kinds(emissions)).toEqual(['arrived', 'departed', 'arrived']);
+    expect(emissions[0]).toMatchObject({ arrivedAt: BASE });
+    // Closed at the earlier fix, and the fixes after the silence are a
+    // separate event with a separate id.
+    expect(emissions[1]).toMatchObject({
+      departedAt: BASE + 200_000,
+      eventId: emissions[0]?.eventId,
+    });
+    expect(emissions[2]).toMatchObject({ arrivedAt: BASE + 1_400_000 });
+    expect(emissions[2]?.eventId).not.toBe(emissions[0]?.eventId);
+    expect(state.openStop).toMatchObject({ arrivedAt: BASE + 1_400_000 });
+  });
+
+  // The rule is "longer than maxGapMs". Exactly at it is still evidence, so
+  // this must not split — pinned because an implementation using >= instead of
+  // > passes every other test here.
+  it('does not split on a gap of exactly maxGapMs', () => {
+    const fixes = [...parked(0, 200_000), ...parked(800_000, 1_000_000)];
+    const { emissions, state } = run(fixes);
+
+    expect(kinds(emissions)).toEqual(['arrived']);
+    expect(state.openStop).toMatchObject({ arrivedAt: BASE });
+    expect(state.lastInsideAt).toBe(BASE + 1_000_000);
+  });
+
+  it('splits on a gap one millisecond over maxGapMs', () => {
+    const fixes = [...parked(0, 200_000), ...parked(800_001, 1_000_001)];
+
+    expect(kinds(run(fixes).emissions)).toEqual(['arrived', 'departed', 'arrived']);
+  });
+
+  // ADR-013 point 3 on this side: departed_at is "last observed here", not
+  // "observed departing". A stop closed by silence is dated at the last fix
+  // that evidenced it, never at the fix that ended the silence — dating it
+  // there is exactly how the 232 h stop got its end as well as its start.
+  it('dates a departure forced by silence at the last fix inside the radius', () => {
+    const { emissions } = run([...parked(0, 200_000), ...parked(1_400_000, 1_600_000)]);
+    const [departed] = departures(emissions);
+
+    expect(departed?.departedAt).toBe(BASE + 200_000);
+  });
+
+  // The dwell has to start again after the silence, not count across it. Here
+  // the candidate was never reported, so there is nothing to close — and the
+  // 80 s after the gap is not a stop on its own.
+  it('restarts the dwell after a stale gap rather than counting across it', () => {
+    const fixes = [...parked(0, 60_000), ...parked(1_260_000, 1_340_000)];
+    const { emissions, state } = run(fixes);
+
+    expect(emissions).toEqual([]);
+    expect(state.anchor).toMatchObject({ at: BASE + 1_260_000 });
+    expect(state.openStop).toBeNull();
+  });
+
+  // A fresh candidate is still a candidate, so the ADR-012 speed gate applies
+  // to it: the first fix after the silence reports movement, so the vehicle is
+  // driving through its old parking spot and arrival is the next fix at rest.
+  it('will not anchor the candidate after the gap on a moving fix', () => {
+    const fixes = [
+      ...parked(0, 200_000),
+      fix({ at: BASE + 1_400_000, speedMps: 9 }),
+      ...parked(1_460_000, 1_700_000),
+    ];
+    const { emissions } = run(fixes);
+
+    expect(kinds(emissions)).toEqual(['arrived', 'departed', 'arrived']);
+    expect(arrivals(emissions)[1]).toMatchObject({ arrivedAt: BASE + 1_460_000 });
+  });
+
+  // The gate order matters: accuracy first, then the gap. A fix too imprecise
+  // to place inside a 50 m radius is not evidence that the vehicle is still
+  // there, so it cannot bridge a silence either.
+  it('does not let an imprecise fix inside the gap rescue the stop', () => {
+    const fixes = [
+      ...parked(0, 200_000),
+      fix({ at: BASE + 700_000, accuracyM: 500 }),
+      ...parked(1_400_000, 1_600_000),
+    ];
+
+    expect(kinds(run(fixes).emissions)).toEqual(['arrived', 'departed', 'arrived']);
+  });
+
+  // The measured failure, from CLAUDE.md and ADR-013: arrived 2026-10-20
+  // 15:44:44, no fixes at all for 207.9 h, then a fix 3 m from the anchor, then
+  // a fix at 58 m which closed a stop of 232h 38m. Nine days of silence
+  // reported as presence.
+  it('does not report presence across the measured 207.9 hour silence', () => {
+    const silence = 748_440_000; // 207.9 h in ms
+    const fixes = [
+      fix({ at: BASE }), // arrival, and then the device goes quiet
+      ...parked(silence, silence + 200_000, 60_000, north(DEPOT, 3)),
+      // The 58 m fix that finally closed it: outside the 50 m radius.
+      fix({ at: BASE + silence + 260_000, speedMps: 4, ...north(DEPOT, 58) }),
+    ];
+    const { emissions } = run(fixes);
+
+    // The lone fix before the silence evidences a location, never a dwell, so
+    // the only stop here is the cluster after the gap.
+    expect(kinds(emissions)).toEqual(['arrived', 'departed']);
+    const [departed] = departures(emissions);
+    expect(departed).toMatchObject({
+      arrivedAt: BASE + silence,
+      departedAt: BASE + silence + 200_000,
+    });
+    expect((departed?.departedAt ?? 0) - (departed?.arrivedAt ?? 0)).toBeLessThan(
+      DEFAULT_STOP_THRESHOLDS.maxGapMs + 600_000,
+    );
+  });
+
+  // The no-regression case for the 71-of-75 exactly-agreeing pairs. A vehicle
+  // parked for half an hour at the ~52 s stationary cadence measured in
+  // ADR-008 is one stop, and the gap rule must be nowhere near it.
+  it('leaves a continuously evidenced stop untouched', () => {
+    const { emissions, state } = run(parked(0, 1_800_000, 52_000));
+
+    expect(kinds(emissions)).toEqual(['arrived']);
+    expect(state.openStop).toMatchObject({ arrivedAt: BASE });
+  });
+
+  // Proves the threshold is consulted rather than hard-coded: this gap splits
+  // under a one-minute maxGapMs and would not split under the default.
+  it('honours a custom maxGapMs', () => {
+    const tight = { ...DEFAULT_STOP_THRESHOLDS, maxGapMs: 60_000 };
+    const fixes = [...parked(0, 200_000), ...parked(400_000, 600_000)];
+    const result = detectStops(INITIAL_STOP_STATE, fixes, ids(), tight);
+
+    expect(kinds(result.emissions)).toEqual(['arrived', 'departed', 'arrived']);
+  });
+});

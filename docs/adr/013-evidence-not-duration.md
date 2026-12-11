@@ -94,6 +94,43 @@ continuously re-observed; silence ends the span rather than extending it.
    end. Otherwise it closes at that last fix. "Still there" is a claim about the
    present, and a 40-day-old fix does not support it.
 
+## Decided while writing the tests, 2026-12-11
+
+Five questions the Decision above did not answer. Settled here rather than left
+to whatever the implementation happened to do.
+
+1. **Both boundaries are inclusive.** Point 1 says "longer than `StopMaxGap`",
+   which is unambiguous (`>`), but point 4's "within `StopMaxGap` of the
+   window's end" was not. A gap of *exactly* `StopMaxGap` therefore neither
+   splits a stop nor closes an open one. Chosen for consistency between the two
+   rules, not because either answer is better at the millisecond.
+
+2. **Freshness is measured against the window end, not wall-clock now.**
+   `runVehicle` passes its `to`, so the periodic runner and a full
+   re-derivation both close every stale stop, which is the intent. Re-deriving a
+   window whose `to` is in the past leaves a stop open at that window's edge —
+   and that is correct: the claim is "not known to have left **as of the end of
+   this window**", which is the only thing the window's evidence can support.
+
+3. **A stop closed by silence is not distinguished from an observed
+   departure.** Both write `departed_at = the last fix observed at the stop`.
+   Deferred deliberately rather than overlooked, because the information is not
+   lost: a stop closed by silence has no usable fix shortly after its
+   `departed_at`, and one the vehicle drove away from does. It is recoverable
+   from `positions` whenever something needs it. Denormalising it into a column
+   now would mean guessing the shape before shifts (ADR-014) and claim-versus-
+   evidence (ADR-018) exist, which are the two things that will actually consume
+   it. Revisit there, not here.
+
+4. **A stale gap resets an unreported candidate and emits nothing.** If the
+   dwell has not yet been crossed there is no stop to close, so the post-gap fix
+   simply becomes a new candidate. This is exactly the measured 207.9 h case,
+   where the device emitted an arrival *after* the silence dated to before it.
+
+5. **The post-gap candidate is still a candidate.** ADR-012's speed and accuracy
+   gates apply to it unchanged — a moving fix cannot anchor the new stop any
+   more than it could anchor the old one.
+
 ## Consequences
 
 - **Stop counts rise and durations fall, on both sides, for all history.** One
@@ -111,6 +148,16 @@ continuously re-observed; silence ends the span rather than extending it.
   genuinely current one may stay open. This closes a known gap that has been
   open since the corpus began, and it will be visible on the reconciliation
   screen immediately.
+- **Predicted, unmeasured: trip counts may rise, with ~0 m trips.** Where
+  neither side of a gap meets the dwell, a cluster that used to be one stop
+  becomes none — and `detectTrips` then sees those samples as un-parked and
+  emits short zero-distance trips in their place, split by `TripGapDuration`.
+  Same mechanism as ADR-012's "a creeping vehicle no longer produces a stop", so
+  not new behaviour, but this ADR's "stop counts rise and durations fall" does
+  not cover it. Deliberately not pinned by a test, because the honest thing is
+  to measure it after the re-derivation rather than guess the shape now. If it
+  is ugly, the answer is a minimum distance on `detectTrips`, which is its own
+  decision.
 - **It cannot be rolled back silently.** `ReplaceDerived` deletes and reinserts
   a window, so re-deriving under the old constants restores the old shape — but
   client-side stops are *reported*, not derived, and a device shipping the new
