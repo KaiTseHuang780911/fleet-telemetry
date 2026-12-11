@@ -92,7 +92,9 @@ func (r *Runner) runVehicle(ctx context.Context, vehicleID uuid.UUID, from, to t
 		return out, fmt.Errorf("read samples: %w", err)
 	}
 
-	result := Detect(vehicleID, samples, r.cfg)
+	// WithWindowEnd lets the detector tell a still-open stop from a stale one.
+	// See ADR-013.
+	result := Detect(vehicleID, samples, r.cfg, WithWindowEnd(to))
 
 	if err := r.store.ReplaceDerived(ctx, vehicleID, from, to, result.Trips, result.Stops); err != nil {
 		return out, fmt.Errorf("persist derived: %w", err)

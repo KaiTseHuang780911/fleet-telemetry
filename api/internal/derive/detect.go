@@ -47,6 +47,29 @@ type Config struct {
 	// invent distance that never happened.
 	TripGapDuration time.Duration
 
+	// StopMaxGap: a gap between consecutive usable samples longer than this
+	// ends the stop, at the earlier sample. Fixes after the gap start a fresh
+	// candidate.
+	//
+	// The mirror of TripGapDuration, and it exists because its absence was
+	// measured. Without it the cluster loop advanced on distance alone, so a
+	// device that went quiet and came back inside the radius had the whole
+	// silence absorbed into the dwell: a 380.4 h derived stop, and a 232.6 h
+	// stop that appeared on BOTH detectors to the millisecond, where the
+	// vehicle was observed twice a fortnight apart and everything between was
+	// assumed. Inventing distance was already forbidden; this forbids inventing
+	// presence. See ADR-013.
+	//
+	// Equal to TripGapDuration by default but a separate knob, because the two
+	// answer different questions — "may I draw a line across this?" versus "do
+	// I still have evidence the vehicle is here?" — and fusing them would mean
+	// a future change to one silently moving the other.
+	//
+	// MUST equal the device's maxGapMs in mobile/src/stops/detect.ts. It joins
+	// the four gates ADR-012 requires to match by construction; a rule applied
+	// to one side only manufactures disagreement that measures nothing.
+	StopMaxGap time.Duration
+
 	// MatchMaxTimeDelta / MatchMaxDistance: how far apart a client-reported and
 	// a server-derived stop may be while still being considered the same event.
 	MatchMaxTimeDelta time.Duration
@@ -88,6 +111,7 @@ func DefaultConfig() Config {
 		StopRadiusM:       50,
 		StopMinDuration:   120 * time.Second,
 		TripGapDuration:   10 * time.Minute,
+		StopMaxGap:        10 * time.Minute,
 		MatchMaxTimeDelta: 120 * time.Second,
 		MatchMaxDistance:  100,
 		StillSpeedMps:     1,
@@ -101,11 +125,41 @@ type Result struct {
 	Stops []store.StopEvent
 }
 
+// DetectOption customises one Detect call.
+//
+// Variadic options rather than a fourth parameter because windowEnd is the
+// only per-run value Detect needs and fifteen existing call sites do not supply
+// it — none of them is testing freshness, so forcing a mechanical edit through
+// all of them would add diff noise and no meaning. Same idiom as
+// api.WithDatabaseName; see the note there for why Go reaches for this.
+type DetectOption func(*detectOptions)
+
+type detectOptions struct {
+	// windowEnd is when the derivation window stops, which is what decides
+	// whether a cluster running to the last sample is still open or merely
+	// stale. Zero means "unknown": callers that do not supply it get the
+	// pre-ADR-013 behaviour, where reaching the last sample is enough to leave
+	// a stop open.
+	windowEnd time.Time
+}
+
+// WithWindowEnd tells Detect when the derivation window ends, so a stop whose
+// last evidence is older than StopMaxGap can be closed rather than left open
+// forever. See ADR-013.
+func WithWindowEnd(t time.Time) DetectOption {
+	return func(o *detectOptions) { o.windowEnd = t }
+}
+
 // Detect reconstructs trips and stops from samples ordered by recorded_at.
 //
 // The shape is a single pass that groups consecutive samples into stop
 // clusters, then treats whatever lies between stops as movement.
-func Detect(vehicleID uuid.UUID, samples []store.Sample, cfg Config) Result {
+func Detect(vehicleID uuid.UUID, samples []store.Sample, cfg Config, opts ...DetectOption) Result {
+	var o detectOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	_ = o // consumed by detectStops once ADR-013's rule lands
 	out := Result{Trips: []store.Trip{}, Stops: []store.StopEvent{}}
 	if len(samples) < 2 {
 		// A single sample says where a vehicle was, never that it went

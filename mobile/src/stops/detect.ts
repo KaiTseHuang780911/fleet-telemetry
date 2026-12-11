@@ -49,6 +49,24 @@ export interface StopThresholds {
    * stop is defined by minutes.
    */
   maxAccuracyM: number;
+  /**
+   * The longest gap between fixes that a stop may survive.
+   *
+   * Without this the detector advances `lastInsideAt` on any fix inside the
+   * radius however stale, so a device that goes quiet and comes back to the
+   * same spot has the whole silence absorbed into the stop. Measured: a client
+   * stop of 232h 38m, arrived 2026-10-20 15:44:44, no fixes at all for 207.9 h,
+   * then a fix 3 m from the anchor. The vehicle was observed twice, a fortnight
+   * apart; everything between was assumed.
+   *
+   * A stop is evidence of presence, so presence has to keep being evidenced.
+   * See ADR-013.
+   *
+   * MUST equal the server's StopMaxGap in api/internal/derive/detect.go — the
+   * fifth gate the two detectors share by construction, for the reason ADR-012
+   * gives about the other four.
+   */
+  maxGapMs: number;
 }
 
 /**
@@ -81,6 +99,12 @@ export const DEFAULT_STOP_THRESHOLDS: StopThresholds = {
   // Six of eighteen unmatched client stops were exactly that. See ADR-012.
   minDwellMs: 120_000,
   maxAccuracyM: 50,
+  // 600_000 = 10 minutes, matching the server's StopMaxGap, which in turn
+  // matches its TripGapDuration. Comfortably above the ~52 s stationary
+  // sampling interval measured in ADR-008, so an ordinary tier change cannot
+  // trip it, and far below the gaps actually observed. A guess, like the other
+  // four — but one that is clearly the right order of magnitude.
+  maxGapMs: 600_000,
 };
 
 /**
