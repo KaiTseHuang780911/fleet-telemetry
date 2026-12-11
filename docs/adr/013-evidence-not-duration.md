@@ -1,0 +1,127 @@
+# ADR-013: A stop is evidence of presence, not an absence of departure
+
+- **Status:** accepted
+- **Date:** 2026-12-11
+
+## Context
+
+The derivation pass has a gap rule for trips and none for stops. That asymmetry
+is the defect.
+
+`detectTrips` splits a trip wherever consecutive samples are more than
+`TripGapDuration` (10 min) apart, and `detect.go` says why: the device was off,
+out of battery, or out of coverage, and *"pretending the vehicle travelled in a
+straight line across the gap would invent distance that never happened."*
+
+`detectStops` makes exactly that mistake in the other direction. Its inner loop
+advances purely on distance:
+
+```go
+j := i + 1
+for j < len(samples) && distanceM(anchor.Lat, anchor.Lon, samples[j].Lat, samples[j].Lon) <= cfg.StopRadiusM {
+    j++
+}
+```
+
+There is no time test. If the device goes silent for a week and the next usable
+fix lands inside the radius, `j` advances straight across the silence and the
+dwell spans it. Inventing distance is forbidden; inventing presence is not.
+
+The device's `foldFix` has the same hole for the same reason — it advances
+`lastInsideAt` on any fix inside the radius, however stale.
+
+### What that produced, measured 2026-12-11 over all history
+
+164 stops across 9,622 positions, re-derived after ADR-012:
+
+| source | duration | arrived |
+|---|---|---|
+| derived | **380.4 h** (15.9 days) | 2026-09-20 20:27:06 |
+| derived | 232.6 h | 2026-10-20 15:44:44 |
+| **client** | **232.6 h** | 2026-10-20 15:44:44 |
+| derived | 42.5 h | 2026-10-06 17:38:29 |
+| **client** | **42.5 h** | 2026-10-06 17:38:29 |
+
+Traced on 2026-10-31, the 232.6 h case is a coverage gap end to end: arrived
+10-20 15:44:44, then **no fixes at all for 207.9 h**, then a fix 3 m from the
+anchor — inside the radius, so the dwell window swallowed the whole gap — and a
+fix at 58 m finally closed it on 10-30.
+
+Two things follow. First, a 15.9-day stop is not a measurement; the vehicle was
+observed at that spot twice, a fortnight apart, and everything between is
+assumed. Second, **the two sides agree to the millisecond on the pathological
+rows**, which is not reassurance — it is both detectors making the same mistake,
+and it is why ADR-012's rule applies again: a threshold changed on one side only
+produces disagreement that measures nothing.
+
+This matters beyond tidiness because of where the project is going. Phase 9
+reconciles a *claim* ("I was on site 14:00–16:00") against evidence. A detector
+that reports presence across unobserved time cannot refute a false claim — it
+corroborates it. The product is GPS-**verified** field work, and a stop that
+spans silence verifies nothing.
+
+## Decision
+
+**A stop ends at the last fix that evidenced it.** Presence must be
+continuously re-observed; silence ends the span rather than extending it.
+
+1. **A new `StopMaxGap`, default 10 minutes.** Inside a candidate cluster, a gap
+   between consecutive usable samples longer than `StopMaxGap` closes the stop
+   at the earlier sample. Fixes after the gap start a fresh candidate, which
+   becomes its own stop if it independently meets `StopMinDuration`.
+
+   A separate knob from `TripGapDuration` rather than a shared one, despite the
+   identical default. They answer different questions — "may I draw a line
+   across this?" versus "do I still have evidence the vehicle is here?" — and
+   fusing them would mean a future change to one silently moving the other.
+   ADR-012's lesson is about the *same* question answered differently on two
+   sides, which is the next point, not this one.
+
+2. **The same rule, same constant, on the device.** `foldFix` gets the staleness
+   test too, and `StopMaxGap` joins the four constants ADR-012 requires to match
+   by construction. The two detectors now share five gates: radius, dwell,
+   still-speed, accuracy, and gap.
+
+3. **`departed_at` means "last observed here", not "observed departing".** This
+   is a clarification, not a change: `foldFix` already closes at `lastInsideAt`
+   rather than at the departing fix, and the server already stamps departure
+   from `samples[j-1]`. Writing it down makes the gap rule a consequence of the
+   existing semantic rather than a new one.
+
+4. **A stop stays open only while the evidence is fresh.** A cluster running to
+   the end of the window is left open — `departed_at` nil, "not known to have
+   left" — only when the last usable fix is within `StopMaxGap` of the window's
+   end. Otherwise it closes at that last fix. "Still there" is a claim about the
+   present, and a 40-day-old fix does not support it.
+
+## Consequences
+
+- **Stop counts rise and durations fall, on both sides, for all history.** One
+  380 h stop becomes two stops with a fortnight of nothing between them. Every
+  number in CLAUDE.md derived from stop durations is invalidated and must be
+  re-measured after a full re-derivation, not edited to taste.
+- **The matched-pair figures will move.** 75 pairs / 71 exact is a measurement
+  of the *current* detectors; splitting stops changes the population being
+  matched. Re-measure and quote the new date and pair count, per the standing
+  rule. The four 69–120 s outliers are a different mechanism (`foldFix`
+  discarding a recoverable anchor) and should survive untouched — if they do
+  not, something else moved and wants explaining.
+- **Two of the three open stops should close.** The 2026-09-20 client stop and
+  the 2026-10-31 pair are all anchored to fixes more than 40 days old. Only a
+  genuinely current one may stay open. This closes a known gap that has been
+  open since the corpus began, and it will be visible on the reconciliation
+  screen immediately.
+- **It cannot be rolled back silently.** `ReplaceDerived` deletes and reinserts
+  a window, so re-deriving under the old constants restores the old shape — but
+  client-side stops are *reported*, not derived, and a device shipping the new
+  rule writes new-shaped rows that no server-side revert will undo.
+- **The device needs a release to benefit.** The server's half can be deployed
+  alone, and until the app is rebuilt the two sides will disagree on exactly the
+  stops that span a gap. That disagreement is expected, bounded, and visible —
+  it is not the four-outlier mechanism, and the two must not be conflated when
+  reading the next measurement.
+- **10 minutes is a guess, like the other five.** It is comfortably above the
+  ~52 s stationary sampling interval measured in ADR-008, so an ordinary tier
+  change cannot trip it, and far below the gaps actually observed (207.9 h).
+  The honest claim is "clearly inside the right order of magnitude", not
+  "tuned". It is a knob for the same reason the others are.
