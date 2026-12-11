@@ -10,7 +10,6 @@
   "scripts": {
     "dev": "npm run dev:api",
     "dev:api": "go run ./api/cmd/api",
-    "dev:sim": "go run ./sim/cmd/sim",
     "dev:web": "npm --prefix web run dev",
     "mobile:start": "npm --prefix mobile run start",
     "mobile:android": "npm --prefix mobile run android",
