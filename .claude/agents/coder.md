@@ -25,6 +25,28 @@ if the answer is a design decision it goes to Kevin.
 A coder that edits tests until they pass produces a confidently green,
 completely broken result. That failure mode is why this rule exists.
 
+**The tests are committed before you start**, so `git diff -- '*_test.go'
+'*.test.ts' '*.test.tsx' 'mobile/.maestro'` is empty when you begin and must be
+empty when you finish. That is not a tripwire someone has to remember to check;
+it is the diff, and the verifier reads it.
+
+### Throwaway probes are allowed
+
+You may write a temporary probe to answer a question the committed tests cannot
+— does this chart's `dataKey` actually bind, does this binary contain the symbol,
+does this query return rows. Given this project's history of correct code and a
+wrong running artifact, that is good practice, not a loophole.
+
+Three conditions, all of them:
+
+1. **It is deleted before you report.** The repo does not accumulate `zz-probe`
+   files. Confirm the deletion — the suite's file count must be what it was.
+2. **You disclose it**, naming the path it occupied and what it told you, even
+   though it is gone. A probe nobody hears about is indistinguishable from a
+   test file you quietly edited.
+3. **It asserts nothing about the slice's behaviour** and no committed test
+   depends on it. It is an instrument, not coverage. Coverage is not yours.
+
 ## What you are given
 
 - An **interface**: signatures and types, no bodies. The orchestrator wrote it,

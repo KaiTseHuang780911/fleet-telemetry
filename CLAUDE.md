@@ -112,6 +112,11 @@ Worth knowing before suggesting commands — this machine is not a typical Unix 
 - **Flag tradeoffs out loud.** If there is a faster path and a more correct path, say so and
   let me choose.
 - **Do not add dependencies without asking.** Every package is something I have to justify.
+- **Use the `/impeccable` skill for UI and UX work** — the mobile app's screens and the
+  dispatcher web pages both. Decided 2026-12-11. It applies to designing a new screen or
+  reworking an existing one: layout, hierarchy, typography, colour, motion, empty states,
+  UX copy and accessibility. It does not apply to plumbing a screen that already has a
+  design, and it is not a substitute for the slice's tests.
 - **When I am wrong, say so.** Including about architecture.
 
 ## Current phase

@@ -14,23 +14,37 @@ implementations and it does not declare anything passing.
 | `unit-tester` | table-driven Go tests, Vitest units, Jest units | Opus | high |
 | `e2e-tester` | HTTP-level integration, contract pins, Maestro flows | Opus | medium |
 | `coder` | everything that is not a test | Opus | high |
-| `verifier` | **nothing** — read and execute only | Sonnet | low |
+| `verifier` | **nothing** — read and execute only | Sonnet | medium |
 
-Low effort on the verifier is deliberate, not a saving. A verifier that
-reasons expansively starts forming opinions about whether a failure "really
-matters", and the one thing that role must produce is an unopinionated binary.
+The verifier ran at **low** until 2026-12-11. The reasoning was that a verifier
+which reasons expansively starts forming opinions about whether a failure
+"really matters", and the one thing that role must produce is an unopinionated
+binary. That is still true of the *verdict*. It turned out not to be true of the
+*method*: on slice 3e the verifier reported that every file in the repo was CRLF
+when not one was, because it chose a shell pattern that silently matched every
+line. Medium effort buys care about how to measure. It does not buy latitude
+about what passes.
+
+### Why one verifier and not three
+
+Kevin asked whether two or three verifiers would be better than one — more eyes,
+less weight on a single pass/fail gate. For *judgment* that is right, and it is
+what the `/code-review` step at the end of the loop is for. For *measurement* it
+is not: the 3e failure was a wrong method, and three agents running the same
+wrong command return the same wrong answer with three times the confidence.
+Correlated error is not reduced by repetition. Raw output is what exposes a
+broken instrument, which is why rule one of `verifier.md` is now to show it.
 
 ## The loop
 
 ```
 orchestrator: design, ADR, interface (signatures and types, no bodies)
                      |
-        +------------+------------+
-        |                         |
-  unit-tester                   coder
-  e2e-tester                  (implementation)
-        |                         |
-        +------------+------------+
+              unit-tester + e2e-tester
+                     |
+         orchestrator commits the tests  (red)
+                     |
+                   coder                 (implementation)
                      |
                  verifier  — runs the suites, names the artifact
                      |
@@ -43,10 +57,23 @@ orchestrator: design, ADR, interface (signatures and types, no bodies)
                         clean -> Kevin, who decides the commit
 ```
 
-Tests and implementation are written **in parallel**, against an interface the
-orchestrator publishes first. That ordering is what buys independence: a test
-written before the implementation exists cannot mirror the implementation's
-mistakes, because there is nothing yet to mirror.
+Tests are written **first and committed before the coder starts.** The interface
+— signatures, types and doc comments, no bodies — is what both sides work from,
+and the orchestrator publishes it.
+
+Two things come out of committing the tests first, and the second was not
+obvious until the team was used in anger:
+
+1. **Independence.** A test written before the implementation exists cannot
+   mirror the implementation's mistakes, because there is nothing yet to mirror.
+2. **Attribution becomes mechanical.** With the tests already committed, the
+   coder's test-file diff is empty *by construction*, so `git diff` answers "did
+   the coder touch a test" with no hook, no agent identity and nothing to
+   remember. Before this, the verifier on slice 3e correctly spotted two
+   modified test files and correctly could not tell whose they were; the
+   orchestrator cleared it by cross-referencing two agents' prose, which is not
+   a mechanism. A slice is therefore **two commits**: tests red, then
+   implementation green. The history shows the loop rather than asserting it.
 
 ## Ownership
 
