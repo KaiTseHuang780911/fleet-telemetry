@@ -59,30 +59,42 @@ func (f *fakeDeriveStore) ReplaceStopEventMatches(context.Context, uuid.UUID, ti
 // open again and no unit test of Detect would notice.
 func TestRunnerTellsTheDetectorWhereTheWindowEnds(t *testing.T) {
 	// Parked from base to base+5m, then silence to the end of the window.
-	samples := gatedSamples(parkedSpecs(0, 300*time.Second, 30*time.Second, 0)...)
+	parked := parkedSpecs(0, 300*time.Second, 30*time.Second, 0)
 
 	tests := []struct {
 		name      string
+		specs     []gatedSpec
 		windowEnd time.Duration // offset from base
 		want      []wantStop
 	}{
 		{
 			name:      "evidence still fresh when the window closes, so the stop stays open",
+			specs:     parked,
 			windowEnd: 300*time.Second + 2*time.Minute,
 			want:      []wantStop{{0, nil}},
 		},
 		{
-			// The live case: a derivation pass whose window ends now, over a
-			// vehicle last seen a day ago.
-			name:      "evidence a day old when the window closes, so the stop is closed at it",
-			windowEnd: 24 * time.Hour,
+			// The defect-1 case end to end: the readings are 90 minutes old by
+			// the device's clock and arrived a minute ago by the server's, so
+			// the pass must not report a departure.
+			name:      "a backlog drained just before the pass, so the stop stays open",
+			specs:     receivedAll(parked, 300*time.Second+89*time.Minute),
+			windowEnd: 300*time.Second + 90*time.Minute,
+			want:      []wantStop{{0, nil}},
+		},
+		{
+			// The live case: a pass whose window ends now, over a vehicle the
+			// server has not heard from in two days.
+			name:      "nothing heard for two days when the window closes, so the stop is closed at its last fix",
+			specs:     parked,
+			windowEnd: 48 * time.Hour,
 			want:      []wantStop{{0, dur(300 * time.Second)}},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fs := &fakeDeriveStore{vehicle: testVehicle, samples: samples}
+			fs := &fakeDeriveStore{vehicle: testVehicle, samples: gatedSamples(tt.specs...)}
 			r := NewRunner(fs, DefaultConfig(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 			sum, err := r.Run(context.Background(), base, base.Add(tt.windowEnd))

@@ -36,7 +36,15 @@ func samples(specs ...sampleSpec) []store.Sample {
 	out := make([]store.Sample, len(specs))
 	for i, sp := range specs {
 		lat, lon := pointAt(sp.metresNorth)
-		out[i] = store.Sample{RecordedAt: base.Add(sp.offset), Lat: lat, Lon: lon}
+		out[i] = store.Sample{
+			RecordedAt: base.Add(sp.offset),
+			// Received when recorded: an online device with an empty queue.
+			// Left equal rather than zero because a zero ReceivedAt is a
+			// different fact — see the abandon-horizon tests in gap_test.go.
+			ReceivedAt: base.Add(sp.offset),
+			Lat:        lat,
+			Lon:        lon,
+		}
 	}
 	return out
 }
@@ -53,14 +61,26 @@ type gatedSpec struct {
 	metresNorth float64
 	speedMps    *float32
 	accuracyM   *float32
+
+	// receivedOffset is when the SERVER stored the sample, as an offset from
+	// base. Nil means "received when it was recorded", which is what an online
+	// device with an empty queue looks like; a later offset is what a drained
+	// offline queue looks like. Only ADR-013's abandon horizon reads this
+	// clock, so nearly every literal leaves it nil.
+	receivedOffset *time.Duration
 }
 
 func gatedSamples(specs ...gatedSpec) []store.Sample {
 	out := make([]store.Sample, len(specs))
 	for i, sp := range specs {
 		lat, lon := pointAt(sp.metresNorth)
+		received := sp.offset
+		if sp.receivedOffset != nil {
+			received = *sp.receivedOffset
+		}
 		out[i] = store.Sample{
 			RecordedAt: base.Add(sp.offset),
+			ReceivedAt: base.Add(received),
 			Lat:        lat,
 			Lon:        lon,
 			SpeedMPS:   sp.speedMps,

@@ -312,84 +312,195 @@ func TestDetectDatesDepartureFromTheLastFixObservedAtTheStop(t *testing.T) {
 	assertStops(t, got.Stops, []wantStop{{0, dur(180 * time.Second)}})
 }
 
-// ADR-013 point 4. A cluster running to the end of the window is left open
-// only while its last usable fix is fresh; "still there" is a claim about the
-// present, and a 40-day-old fix does not support it.
-func TestDetectLeavesAStopOpenOnlyWhileItsEvidenceIsFresh(t *testing.T) {
-	cfg := DefaultConfig()
+// receivedAll rewrites when the SERVER stored every sample, leaving recorded_at
+// alone. That is what a drained offline queue looks like: hours-old recorded_at
+// arriving in one batch, minutes-old received_at.
+func receivedAll(specs []gatedSpec, offset time.Duration) []gatedSpec {
+	out := make([]gatedSpec, len(specs))
+	for i, sp := range specs {
+		sp.receivedOffset = &offset
+		out[i] = sp
+	}
+	return out
+}
 
-	const last = 300 * time.Second // the newest fix in the window
-	specs := parkedSpecs(0, last, 30*time.Second, 0)
+// ADR-013 point 4, as amended 2026-12-11. A cluster running to the end of the
+// window stays open until the server has heard NOTHING AT ALL from the device
+// for StopAbandonAfter — measured on the newest received_at, never on
+// recorded_at.
+//
+// The amendment exists because the first version of this rule used
+// StopMaxGap on recorded_at, which invents a departure every time the offline
+// queue backs up: recorded_at falling behind the server's clock means
+// "evidence has not arrived yet", not "nothing happened". The gap rule keeps
+// the question it can answer, where both samples exist and the hole is a fact.
+func TestDetectClosesAnOpenStopOnlyWhenTheServerHasHeardNothing(t *testing.T) {
+	cfg := DefaultConfig() // StopAbandonAfter 24 h, StopMaxGap 10 m
+
+	// One cluster with no departure in the data: the vehicle is parked and the
+	// window closes while it is still there.
+	const last = 300 * time.Second
+	parked := parkedSpecs(0, last, 30*time.Second, 0)
 
 	tests := []struct {
-		name string
-		opts []DetectOption
-		want []wantStop
+		name      string
+		specs     []gatedSpec
+		windowEnd *time.Duration // nil = no WithWindowEnd at all
+		want      []wantStop
 	}{
 		{
 			// Fifteen call sites pass no window end and none of them is
-			// testing freshness, so "unknown" has to keep the old behaviour:
+			// testing abandonment, so "unknown" keeps the old behaviour:
 			// reaching the last sample is enough to stay open.
-			name: "no window end at all keeps the pre-ADR-013 open stop",
-			opts: nil,
-			want: []wantStop{{0, nil}},
+			name:      "no window end at all keeps the pre-ADR-013 open stop",
+			specs:     parked,
+			windowEnd: nil,
+			want:      []wantStop{{0, nil}},
 		},
 		{
-			name: "the window ends on the last fix",
-			opts: []DetectOption{WithWindowEnd(base.Add(last))},
-			want: []wantStop{{0, nil}},
+			name:      "the window ends minutes after the newest reading",
+			specs:     parked,
+			windowEnd: dur(last + 5*time.Minute),
+			want:      []wantStop{{0, nil}},
 		},
 		{
-			name: "the last fix is well inside StopMaxGap of the window end",
-			opts: []DetectOption{WithWindowEnd(base.Add(last + 5*time.Minute))},
-			want: []wantStop{{0, nil}},
+			// The clock test, and the one that fails on the amended-away rule
+			// in two different ways. recorded_at is 30 h stale — past both
+			// StopMaxGap and StopAbandonAfter — but the server heard from this
+			// device a minute ago, so it has not been abandoned. 30 h is
+			// chosen deliberately: anything under 24 h would also pass while
+			// reading the right horizon off the wrong clock.
+			name:      "a backlog recorded thirty hours ago and received a minute ago",
+			specs:     receivedAll(parked, 30*time.Hour+last-time.Minute),
+			windowEnd: dur(last + 30*time.Hour),
+			want:      []wantStop{{0, nil}},
 		},
 		{
-			// Same boundary as the split rule above: "within StopMaxGap" is
-			// inclusive, so exactly 10 minutes of silence is still fresh.
-			name: "the last fix is exactly StopMaxGap before the window end",
-			opts: []DetectOption{WithWindowEnd(base.Add(last + 10*time.Minute))},
-			want: []wantStop{{0, nil}},
+			// Inclusive, consistent with the dwell and gap boundaries: exactly
+			// the horizon has not passed it.
+			name:      "exactly StopAbandonAfter since the newest reading",
+			specs:     parked,
+			windowEnd: dur(last + 24*time.Hour),
+			want:      []wantStop{{0, nil}},
 		},
 		{
-			name: "the last fix is a millisecond staler than StopMaxGap",
-			opts: []DetectOption{WithWindowEnd(base.Add(last + 10*time.Minute + time.Millisecond))},
-			want: []wantStop{{0, dur(last)}},
+			name:      "a millisecond past StopAbandonAfter",
+			specs:     parked,
+			windowEnd: dur(last + 24*time.Hour + time.Millisecond),
+			want:      []wantStop{{0, dur(last)}},
 		},
 		{
-			// The three open stops in live data, two of which are anchored to
-			// fixes more than 40 days old. Both must close.
-			name: "the last fix is forty days old",
-			opts: []DetectOption{WithWindowEnd(base.Add(last + 40*24*time.Hour))},
-			want: []wantStop{{0, dur(last)}},
+			// Two of the three stops open in live data are anchored to fixes
+			// more than 40 days old, on a device that has said nothing since.
+			// Those are the ones this closes — at the last fix observed at the
+			// stop, which is recorded_at and point 3, unchanged.
+			name:      "a device silent for forty days",
+			specs:     parked,
+			windowEnd: dur(last + 40*24*time.Hour),
+			want:      []wantStop{{0, dur(last)}},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := Detect(testVehicle, gatedSamples(specs...), cfg, tt.opts...)
+			var opts []DetectOption
+			if tt.windowEnd != nil {
+				opts = append(opts, WithWindowEnd(base.Add(*tt.windowEnd)))
+			}
+
+			got := Detect(testVehicle, gatedSamples(tt.specs...), cfg, opts...)
 			assertStops(t, got.Stops, tt.want)
 		})
 	}
 }
 
-// Freshness is measured from the last *usable* fix, for the same reason the gap
-// is: a 300 m fix arriving a minute ago is not evidence that the vehicle is
-// still inside a 50 m radius.
-func TestDetectDoesNotKeepAStopOpenOnAJunkFix(t *testing.T) {
+// The measured outage, not a hypothetical. CLAUDE.md records a verified
+// transport failure where every upload was rejected for ~90 minutes, 151
+// readings stayed queued, 0 were quarantined and 0 dropped, and they uploaded
+// on their own via the reconnect trigger.
+//
+// Derivation runs every 60 s, so under the amended-away rule that outage
+// stamped departed_at on a stop the vehicle never left, ninety times over. It
+// does not even self-heal reliably: once departed_at is older than
+// DERIVE_LOOKBACK_MS the row stops overlapping the window and ReplaceDerived
+// never revisits it.
+func TestDetectDoesNotInventADepartureDuringAnUploadOutage(t *testing.T) {
+	cfg := DefaultConfig()
+
+	const last = 300 * time.Second
+	const outage = 90 * time.Minute
+	parked := parkedSpecs(0, last, 30*time.Second, 0)
+	windowEnd := base.Add(last + outage)
+
+	t.Run("mid-outage: nothing has been received for ninety minutes", func(t *testing.T) {
+		// The samples the server holds are the ones delivered before the
+		// transport failed. The other 151 are on the device, which is still
+		// sitting exactly where it was.
+		got := Detect(testVehicle, gatedSamples(parked...), cfg, WithWindowEnd(windowEnd))
+
+		assertStops(t, got.Stops, []wantStop{{0, nil}})
+	})
+
+	t.Run("the backlog drains: ninety-minute-old readings, received just now", func(t *testing.T) {
+		// Same evidence, received in one batch a minute ago. recorded_at is
+		// unchanged and still ends 90 minutes before the window does, which is
+		// precisely why recorded_at cannot answer this question.
+		drained := receivedAll(parked, last+outage-time.Minute)
+
+		got := Detect(testVehicle, gatedSamples(drained...), cfg, WithWindowEnd(windowEnd))
+
+		assertStops(t, got.Stops, []wantStop{{0, nil}})
+	})
+}
+
+// A fix too imprecise to place the vehicle is still contact: the server heard
+// from the device, which is the only question StopAbandonAfter asks. Closing
+// the stop here would claim a departure on the strength of a silence that did
+// not happen.
+//
+// Note the division of labour, which is the whole point of the amendment. The
+// junk fix does NOT extend the stop — usableForStops drops it, so departed_at
+// could only ever be the last usable fix — but it does prove the device is
+// alive, so there is nothing to abandon.
+func TestDetectTreatsAnyDeliveryAsHearingFromTheDevice(t *testing.T) {
 	cfg := DefaultConfig()
 
 	specs := parkedSpecs(0, 300*time.Second, 30*time.Second, 0)
+	// 36 h later, well past StopAbandonAfter, a fix accurate to 300 m.
 	specs = append(specs, gatedSpec{
-		offset:      900 * time.Second,
+		offset:      36 * time.Hour,
 		metresNorth: 0,
 		speedMps:    f32(0),
 		accuracyM:   f32(300),
 	})
 
-	got := Detect(testVehicle, gatedSamples(specs...), cfg, WithWindowEnd(base.Add(960*time.Second)))
+	got := Detect(testVehicle, gatedSamples(specs...), cfg,
+		WithWindowEnd(base.Add(36*time.Hour+time.Minute)))
 
-	assertStops(t, got.Stops, []wantStop{{0, dur(300 * time.Second)}})
+	assertStops(t, got.Stops, []wantStop{{0, nil}})
+}
+
+// Inferred, not specified — see the report accompanying these tests.
+//
+// A zero ReceivedAt means the caller did not say when the reading arrived, and
+// the only safe answer to "have I heard nothing for 24 hours?" is "I cannot
+// tell", which cannot support stamping a departure. It matters because
+// SamplesForDerivation does not select received_at today: an abandon rule that
+// reads the zero value literally measures the horizon from year 1 and closes
+// every open stop in the fleet with an invented departure, which is the defect
+// the amendment exists to remove, re-entering through the data layer.
+func TestDetectWillNotCloseAStopWithoutKnowingWhenEvidenceArrived(t *testing.T) {
+	cfg := DefaultConfig()
+
+	withoutReceivedAt := gatedSamples(parkedSpecs(0, 300*time.Second, 30*time.Second, 0)...)
+	for i := range withoutReceivedAt {
+		withoutReceivedAt[i].ReceivedAt = time.Time{}
+	}
+
+	got := Detect(testVehicle, withoutReceivedAt, cfg,
+		WithWindowEnd(base.Add(300*time.Second+40*24*time.Hour)))
+
+	assertStops(t, got.Stops, []wantStop{{0, nil}})
 }
 
 // The no-regression case for the 75 matched pairs. A vehicle parked for forty
@@ -413,6 +524,11 @@ func TestDetectLeavesAContinuouslyEvidencedStopUntouched(t *testing.T) {
 // gate the two detectors must share by construction, and a rule applied on one
 // side only manufactures disagreement that measures nothing — ADR-012. The
 // device's half of this assertion is in mobile/src/stops/detect.test.ts.
+//
+// StopAbandonAfter is deliberately NOT a sixth row here, and adding one would
+// be the wrong fix for a failure. It is server-only: the device has no
+// derivation window and no received_at, so it cannot ask "have I heard from
+// myself lately". The asymmetry is recorded in ADR-013's Consequences.
 func TestDefaultConfigSharesFiveGatesWithTheDevice(t *testing.T) {
 	cfg := DefaultConfig()
 

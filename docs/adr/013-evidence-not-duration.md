@@ -168,6 +168,43 @@ server's own receiving, not the device's recording. It is also the only one of
 the two that survives a device with a skewed clock. `store.Sample` does not
 currently carry it; it must be added.
 
+### Five details the amendment left open, settled 2026-12-11
+
+1. **"Heard anything at all" means any delivery, not any *usable* fix.** The
+   horizon is measured over every sample in the window, before
+   `usableForStops`. A 300 m fix cannot place the vehicle, but it is still the
+   device making contact, and closing a stop on it would claim a departure
+   during a silence that did not happen. Note this reverses the reading of the
+   gap rule one paragraph up, deliberately: `StopMaxGap` asks about *placement*
+   and so reads usable samples only; this asks about *contact* and so reads all
+   of them.
+
+2. **A zero `ReceivedAt` never closes a stop.** Not defensive clutter: until
+   the coder changes it, `SamplesForDerivation` does not select `received_at`,
+   and a literal reading of the zero value measures the horizon from year 1 and
+   closes every open stop in the fleet with an invented departure. The defect
+   would re-enter through the data layer having been fixed in the detector.
+
+3. **The horizon is scoped to the window, not the fleet's whole history.**
+   `Detect` sees only the samples it was given, so "newest `received_at`" means
+   newest *in this window*. The true answer would need a `max(received_at)` per
+   vehicle from the store, which is a query and an interface change for a case
+   this does not reach. The cost is a requirement instead:
+   **`DERIVE_LOOKBACK_MS` must be at least `StopAbandonAfter`.** Both default to
+   24 h, which satisfies it exactly and leaves no margin; raising the lookback
+   is free and buys some.
+
+4. **A device that is talking but recording nothing usable keeps its stop open
+   indefinitely.** Thirty hours of contact with no placeable fix is not a
+   departure, so this rule correctly declines to call one. It is the other half
+   of phase 6 — "silence closes a stop" in the sense of a *shift* ending — and
+   the two rules meet in ADR-014. It is not a bug in this one.
+
+5. **`StopAbandonAfter` is server-only and is NOT a sixth shared gate.** The
+   device has no window and no `received_at`, so there is nothing for it to
+   match. Adding a sixth row to the five-gate test would be the wrong fix for a
+   failure there, which is why that test now says so in a comment.
+
 ### What this still does not fix, stated plainly
 
 An outage longer than `StopAbandonAfter` closes a stop that may not have ended.
