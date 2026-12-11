@@ -46,7 +46,20 @@ else.**
    because it is used differently: those are truncated by every run, this one is
    filled and then looked at.
 
-2. **`GET /healthz` reports the database it is serving.** The key is always
+2. **`GET /healthz` reports the database it is serving, asked of the connection
+   rather than parsed from the DSN.** `SELECT current_database()` over the pool
+   `store.New` just opened is by definition the database being written to and
+   cannot disagree with it.
+
+   The first implementation re-parsed the DSN with `net/url`, and review found
+   it disagrees with pgx in two cases, both failing **open** — the one direction
+   this ADR must not break in. Verified against `pgconn.ParseConfig`:
+   `postgres://…/fleet_demo?dbname=fleet` and
+   `host=… dbname=fleet_demo dbname=fleet` both connect to `fleet`, while the
+   parser returned `fleet_demo`. `/healthz` would then advertise `fleet_demo`,
+   the simulator's preflight would pass, and synthetic readings would land in
+   the real corpus. Two parsers for one value is one too many; ask the thing
+   that knows. The key is always
    present and empty when unknown, so a client can tell "an API too old to
    answer" from "an API serving fleet_demo". The API also logs it once at
    startup, which nothing did before.

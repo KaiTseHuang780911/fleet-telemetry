@@ -106,6 +106,8 @@ to whatever the implementation happened to do.
    rules, not because either answer is better at the millisecond.
 
 2. **Freshness is measured against the window end, not wall-clock now.**
+   *(Superseded by the amendment below: the horizon is now measured against the
+   newest `received_at`, and `StopMaxGap` is no longer the constant used.)*
    `runVehicle` passes its `to`, so the periodic runner and a full
    re-derivation both close every stale stop, which is the intent. Re-deriving a
    window whose `to` is in the past leaves a stop open at that window's edge —
@@ -130,6 +132,54 @@ to whatever the implementation happened to do.
 5. **The post-gap candidate is still a candidate.** ADR-012's speed and accuracy
    gates apply to it unchanged — a moving fix cannot anchor the new stop any
    more than it could anchor the old one.
+
+## Amended 2026-12-11, after review: point 4 conflated two questions
+
+Point 4 as first written closes an open stop when its last fix is older than
+`StopMaxGap` relative to the window end. Review found that this **invents
+departures during an upload outage**, which is the precise thing this ADR
+exists to forbid.
+
+The mechanism: the device queues readings offline and drains later, so
+`recorded_at` falling behind the server's clock means "evidence has not arrived
+yet", not "nothing happened". CLAUDE.md records a verified ~90-minute transport
+failure with 151 readings queued and zero loss. Under the original point 4,
+every 60-second derivation pass during that outage stamps `departed_at` on a
+stop the vehicle never left. Worse, it does not always self-heal: once
+`departed_at` is older than `DERIVE_LOOKBACK_MS`, the row no longer overlaps the
+re-derivation window, and `ReplaceDerived` never revisits it.
+
+Two different questions had been given one constant:
+
+1. **"Is there a hole in the evidence I hold?"** — `StopMaxGap`, 10 minutes,
+   measured on `recorded_at` between consecutive usable samples. Unchanged, and
+   correct: both samples exist, so the gap is a fact about observed data.
+2. **"Have I given up on hearing from this device at all?"** — a different
+   question, a different horizon, and the wrong clock entirely.
+
+**`StopAbandonAfter`, default 24 h, measured against the newest `received_at`
+for that vehicle.** A stop running to the end of the window closes only when the
+server has heard *nothing whatsoever* from the device for that long.
+`departed_at` is still stamped at the last fix observed at the stop, so point 3
+is unchanged.
+
+`received_at` rather than `recorded_at` because the question is about the
+server's own receiving, not the device's recording. It is also the only one of
+the two that survives a device with a skewed clock. `store.Sample` does not
+currently carry it; it must be added.
+
+### What this still does not fix, stated plainly
+
+An outage longer than `StopAbandonAfter` closes a stop that may not have ended.
+That is unavoidable — a parked device that is offline and a departed device that
+is offline are the same silence, and no column distinguishes them. The horizon
+only makes the guess cheap at 90 minutes and expensive at 40 days, which is the
+right shape.
+
+For a wrongly-closed stop to self-heal, the drained backlog must land inside
+`DERIVE_LOOKBACK_MS`. Both default to 24 h, so an outage near that boundary is
+exactly where it does not. Raising `DERIVE_LOOKBACK_MS` above
+`StopAbandonAfter` buys the margin; a full re-derivation always fixes it.
 
 ## Consequences
 

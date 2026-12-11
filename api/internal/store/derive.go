@@ -17,6 +17,12 @@ import (
 // derive.Config and ADR-012.
 type Sample struct {
 	RecordedAt time.Time
+	// ReceivedAt is when the SERVER stored this reading, not when the device
+	// observed it. The two diverge by hours whenever the offline queue drains,
+	// and that difference is the only thing distinguishing "no evidence" from
+	// "evidence that has not arrived yet". ADR-013's abandon horizon is
+	// measured on this clock for exactly that reason.
+	ReceivedAt time.Time
 	Lat        float64
 	Lon        float64
 	SpeedMPS   *float32

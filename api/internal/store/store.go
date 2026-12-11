@@ -3,6 +3,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -81,6 +82,19 @@ func (s *Store) TruncateAll(ctx context.Context) error {
 // Ping backs the readiness probe.
 func (s *Store) Ping(ctx context.Context) error {
 	return s.pool.Ping(ctx)
+}
+
+// CurrentDatabase names the database this pool is actually connected to.
+//
+// Asked of the connection rather than parsed out of the DSN, because the two
+// can disagree and the DSN loses. pgx lets a query parameter override the URL
+// path (postgres://.../fleet_demo?dbname=fleet connects to fleet) and takes the
+// last of repeated keywords, so a hand-rolled parser reports a database nobody
+// is writing to. ADR-019 hangs the simulator's whole contamination guard on
+// this value, and every disagreement fails open. One parser, and it belongs to
+// Postgres. See ADR-019.
+func (s *Store) CurrentDatabase(ctx context.Context) (string, error) {
+	return "", errors.New("CurrentDatabase: not implemented")
 }
 
 // Vehicle is the API representation of a tracked vehicle.

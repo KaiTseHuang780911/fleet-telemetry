@@ -70,6 +70,21 @@ type Config struct {
 	// to one side only manufactures disagreement that measures nothing.
 	StopMaxGap time.Duration
 
+	// StopAbandonAfter: how long the server may hear NOTHING AT ALL from a
+	// device before an open stop is closed at its last observed fix.
+	//
+	// A different question from StopMaxGap and deliberately a different
+	// constant. StopMaxGap asks "is there a hole in the evidence I hold?" —
+	// both samples exist, so the gap is a fact. This asks "have I given up on
+	// hearing from this device?", which is a judgement, and answering it with
+	// ten minutes invents a departure every time the offline queue backs up.
+	//
+	// Measured against the newest received_at, never recorded_at: the question
+	// is about the server's receiving, not the device's recording, and a
+	// drained backlog carries hours-old recorded_at while proving the device is
+	// very much alive. See ADR-013's 2026-12-11 amendment.
+	StopAbandonAfter time.Duration
+
 	// MatchMaxTimeDelta / MatchMaxDistance: how far apart a client-reported and
 	// a server-derived stop may be while still being considered the same event.
 	MatchMaxTimeDelta time.Duration
@@ -112,6 +127,7 @@ func DefaultConfig() Config {
 		StopMinDuration:   120 * time.Second,
 		TripGapDuration:   10 * time.Minute,
 		StopMaxGap:        10 * time.Minute,
+		StopAbandonAfter:  24 * time.Hour,
 		MatchMaxTimeDelta: 120 * time.Second,
 		MatchMaxDistance:  100,
 		StillSpeedMps:     1,
