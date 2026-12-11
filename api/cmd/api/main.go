@@ -18,9 +18,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -193,10 +195,18 @@ func run(logger *slog.Logger) error {
 		go derive.NewRunner(st, deriveConfig(), logger).RunPeriodically(writerCtx, interval, lookback)
 	}
 
+	// Which corpus this process is about to serve, logged once at startup.
+	//
+	// The recurring failure mode in this project is a correct binary pointed at
+	// the wrong thing, and until now nothing in the log said which database was
+	// in use. See docs/adr/019-demo-data-isolation.md.
+	dbName := databaseNameFromDSN(dsn)
+	logger.Info("serving database", "database", dbName)
+
 	addr := ":" + envOr("PORT", "8080")
 	srv := &http.Server{
 		Addr:    addr,
-		Handler: api.NewServer(st, writer, logger).Routes(),
+		Handler: api.NewServer(st, writer, logger, api.WithDatabaseName(dbName)).Routes(),
 		// Without these, a slow or hostile client can hold a connection open
 		// indefinitely. net/http has no default timeouts, which is the single
 		// most common way a Go service falls over in production.
@@ -249,6 +259,32 @@ func run(logger *slog.Logger) error {
 
 	logger.Info("shutdown complete", "ingest", writer.Stats())
 	return nil
+}
+
+// databaseNameFromDSN extracts just the database name from a Postgres DSN.
+//
+// pgx accepts two spellings and both appear in the wild, so both are handled:
+// the URL form (postgres://user:pass@host:5432/fleet?sslmode=disable) and the
+// keyword form (host=localhost dbname=fleet user=fleet).
+//
+// It returns ONLY the database name, never the DSN. The DSN carries the
+// password, and this value is logged at startup and served over HTTP by
+// /healthz — so returning anything wider would publish a credential. Returns ""
+// when the DSN cannot be parsed, which callers must treat as "unknown" rather
+// than as a match.
+func databaseNameFromDSN(dsn string) string {
+	if u, err := url.Parse(dsn); err == nil && u.Scheme != "" {
+		// Path is "/fleet"; TrimPrefix leaves the bare name. A DSN with no
+		// database at all leaves this empty, which is the correct answer.
+		return strings.TrimPrefix(u.Path, "/")
+	}
+
+	for _, field := range strings.Fields(dsn) {
+		if name, ok := strings.CutPrefix(field, "dbname="); ok {
+			return name
+		}
+	}
+	return ""
 }
 
 func envOr(key, fallback string) string {

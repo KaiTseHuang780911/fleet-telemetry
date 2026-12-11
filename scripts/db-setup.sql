@@ -34,4 +34,18 @@ SELECT 'CREATE DATABASE fleet_test OWNER fleet'
 SELECT 'CREATE DATABASE fleet_pipeline_test OWNER fleet'
  WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'fleet_pipeline_test')\gexec
 
-\echo 'Databases ready: fleet, fleet_test, fleet_pipeline_test (owner: fleet)'
+-- A fourth database for the simulator, and the only one it is allowed to write
+-- to. `fleet` holds six weeks of real GPS from a real phone, and the project's
+-- headline numbers are measurements of it. Simulated readings carry a plausible
+-- accuracy and the vehicles table has no column marking them synthetic, so once
+-- they are mixed in they cannot be separated out again — unlike the 1,500 stray
+-- debug rows removed on 2026-10-31, which were only identifiable by the
+-- accident of accuracy_m IS NULL.
+--
+-- Separate from fleet_test because these two are used differently: the test
+-- databases are truncated by every run, while this one is meant to be filled
+-- and then looked at. See docs/adr/019-demo-data-isolation.md.
+SELECT 'CREATE DATABASE fleet_demo OWNER fleet'
+ WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'fleet_demo')\gexec
+
+\echo 'Databases ready: fleet, fleet_test, fleet_pipeline_test, fleet_demo (owner: fleet)'

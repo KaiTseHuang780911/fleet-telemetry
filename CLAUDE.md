@@ -39,7 +39,7 @@ being questioned in a job interview.
 /web             Vite + React + TypeScript dashboard
 /sim             Vehicle telemetry simulator (Go)
 /internal/wire   Telemetry wire format, shared by /api and /sim
-/scripts         Database setup and reset SQL
+/scripts         Database setup/reset SQL, and the dependency-free env launcher
 /docs/adr        Architecture decision records
 /.claude/agents  The subagent team that implements a slice — read its README first
 ```
@@ -242,7 +242,8 @@ ADRs 001-004 cover the server; **005** the mobile outbox and its delivery guaran
 build; **007** client-side arrival detection; **008** the battery measurements behind 2d;
 **009** how the dashboard reads the system; **012** why both stop detectors share their
 input gates, and the +20.3 s bias that proved they must — read it before changing a
-threshold on either side.
+threshold on either side; **013** why a stop is evidence of presence rather than an
+absence of departure; **019** why simulated data lives in its own database.
 
 **Web notes (`/web`), read before touching it:**
 - **URLs in `src/` must stay relative** (`/api/v1/...`). The Vite proxy in
@@ -311,8 +312,50 @@ threshold on either side.
   mtime, and verify build-affecting changes in the *packaged* manifest or in bytecode
   (`javap -c`), not in the source file.
 
-**Next: phase 6**, on a branch, starting with ADR-013. 2f is deferred and 3e landed
-2026-12-10, so phases 1-4 are closed.
+**Phase 6 is in progress** on branch `phase-6-evidence-rules`. ADR-013 is written and the
+demo-data isolation it depends on (ADR-019) is built; the detector change itself is next.
+2f is deferred and 3e landed 2026-12-10, so phases 1, 2 and 4 are closed. Phase 3 remains
+partial and **phase 5 is deliberately after phase 10** — the order is 6, 7, 8, 9, 10, 5, 11.
+
+**Demo data lives in `fleet_demo` and the simulator cannot write anywhere else.**
+Decided 2026-12-11, ADR-019. `fleet` holds six weeks of real GPS and every number this
+project quotes is a measurement of it; a simulated reading is indistinguishable from a
+real one once stored, because `vehicles` has no synthetic column and the simulator emits a
+plausible `accuracy_m` — so it would not even have the accidental tell (`accuracy_m IS
+NULL`) that made the 1,500 stray debug rows removable on 2026-10-31.
+
+Two live traps were removed in the process. **`npm run dev` was `run-p dev:api dev:sim`**,
+so the most obvious command in the repo started the simulator against the real database;
+it is now just `dev:api`, with `dev:all` for API + dashboard. And **`SIM_API_URL`
+defaulted to 8080**, the real API; the compiled-in default is now 8081.
+
+The guard is mechanical, not documentary: `GET /healthz` reports the database it serves,
+and the simulator preflights it against `SIM_ALLOW_DATABASE` (default `fleet_demo`),
+failing closed on a mismatch, a missing field, a non-200, a non-JSON body or an
+unreachable API. Proven against the real binary 2026-12-11, both refusal paths. The
+escape hatch `SIM_ALLOW_DATABASE=fleet` exists, logs loudly, and is never right.
+
+```powershell
+npm run db:setup      # creates fleet_demo too — needs the postgres superuser password
+npm run demo:migrate  # then
+npm run demo:api      # :8081 against fleet_demo
+npm run demo:sim      # refuses any other database
+npm run demo:reset    # drops and recreates fleet_demo only
+```
+
+Demo settings live in `.env.demo` (copy `.env.demo.example`), loaded by
+`scripts/with-env.mjs` — twenty lines of Node rather than a `cross-env` dependency,
+because npm scripts have no portable way to set an environment variable and this repo
+develops on Windows and runs CI on Linux.
+
+**Synthetic data may exercise code; it may not produce a published number.** Load paths,
+the never-yet-true `truncated` flag, the outbox drop path and phase 6's gap scenarios are
+all fair game. Anything quoted in CLAUDE.md, the README or an interview comes from
+`fleet`. Separate databases are what keep that line enforceable rather than remembered.
+
+⚠️ **`npm run db:reset` still drops `fleet` with no confirmation**, one keystroke from
+`db:setup`. Left alone rather than changed quietly, but it is now the sharpest edge in the
+repo. `demo:reset` is a separate file naming exactly one database for that reason.
 
 **Maps (slice 2e).** The route screen uses `expo-maps` (Google Maps, Android). The key is
 read from `GOOGLE_MAPS_API_KEY` in `mobile/.env` by `app.config.js` and never committed;
