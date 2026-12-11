@@ -75,8 +75,10 @@ else.**
    which is now only ever started deliberately by `npm run demo:sim`.
 
 5. **Demo configuration lives in `.env.demo`**, loaded by a twenty-line Node
-   launcher rather than a `cross-env` dependency. The demo API runs on **:8081**
-   so both stacks can run at once.
+   launcher rather than a `cross-env` dependency. The demo API runs on **:8090**
+   so both stacks can run at once. Not 8081, which is Metro's — with Metro up
+   first the demo API cannot bind, and the simulator then preflights against
+   Metro and aborts with a message that reads as a broken API.
 
 6. **Synthetic data may exercise code. It may not produce a published number.**
    Load paths, the `truncated` flag, the outbox drop path, phase 6's gap

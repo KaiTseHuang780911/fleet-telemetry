@@ -161,7 +161,7 @@ mismatch. To use it:
 ```bash
 cp .env.demo.example .env.demo
 npm run demo:migrate
-npm run demo:api          # :8081 against fleet_demo
+npm run demo:api          # :8090 against fleet_demo
 npm run demo:sim          # in a second terminal
 ```
 
@@ -209,7 +209,7 @@ serialises to `null` — a distinction the TypeScript encodes and no type checke
 | `npm run dev` | The API alone. Deliberately **not** the simulator — see ADR-019 |
 | `npm run dev:all` | API and dashboard together |
 | `npm run dev:api` / `dev:web` | One at a time |
-| `npm run demo:api` / `demo:sim` / `demo:migrate` / `demo:derive` | The demo stack on :8081 against `fleet_demo` |
+| `npm run demo:api` / `demo:sim` / `demo:migrate` / `demo:derive` | The demo stack on :8090 against `fleet_demo` |
 | `npm run demo:reset` | Drop and recreate `fleet_demo` only — destructive, and names exactly one database |
 | `npm run build` | Build both Go binaries into `bin/` |
 | `npm run derive` | Recompute trips, stops, and reconciliation over the lookback window |

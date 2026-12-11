@@ -18,11 +18,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -153,6 +151,12 @@ func deriveConfig() derive.Config {
 	cfg.StillSpeedMps = envFloat("DERIVE_STILL_SPEED_MPS", cfg.StillSpeedMps)
 	cfg.MaxAccuracyM = envFloat("DERIVE_MAX_ACCURACY_M", cfg.MaxAccuracyM)
 	cfg.StopMaxGap = envDuration("DERIVE_STOP_MAX_GAP_MS", cfg.StopMaxGap)
+	// Server-only, and not one of the shared gates: the device has no
+	// derivation window and no received_at, so there is nothing for it to
+	// match. Keep it at or below DERIVE_LOOKBACK_MS — the horizon is measured
+	// over the samples in the window, so a horizon wider than the window can
+	// never be reached. See ADR-013's amendment.
+	cfg.StopAbandonAfter = envDuration("DERIVE_STOP_ABANDON_MS", cfg.StopAbandonAfter)
 	return cfg
 }
 
@@ -201,7 +205,25 @@ func run(logger *slog.Logger) error {
 	// The recurring failure mode in this project is a correct binary pointed at
 	// the wrong thing, and until now nothing in the log said which database was
 	// in use. See docs/adr/019-demo-data-isolation.md.
-	dbName := databaseNameFromDSN(dsn)
+	//
+	// Asked of the connection, never parsed out of the DSN. pgx lets a dbname
+	// parameter override the URL path and takes the last of repeated keywords,
+	// so a hand-rolled parser can confidently name a database nobody is writing
+	// to — and ADR-019 hangs the simulator's contamination guard on this value.
+	// It also means the password never passes through here: a value from
+	// SELECT current_database() has never seen the DSN.
+	//
+	// On failure, "" — which /healthz reports as unknown and the simulator's
+	// preflight treats as a refusal. That is the direction this must fail in.
+	dbCtx, cancelDBName := context.WithTimeout(context.Background(), 5*time.Second)
+	dbName, err := st.CurrentDatabase(dbCtx)
+	cancelDBName()
+	if err != nil {
+		logger.Warn("could not determine which database is being served; "+
+			"/healthz will report none and the simulator will refuse to write",
+			"err", err)
+		dbName = ""
+	}
 	logger.Info("serving database", "database", dbName)
 
 	addr := ":" + envOr("PORT", "8080")
@@ -260,32 +282,6 @@ func run(logger *slog.Logger) error {
 
 	logger.Info("shutdown complete", "ingest", writer.Stats())
 	return nil
-}
-
-// databaseNameFromDSN extracts just the database name from a Postgres DSN.
-//
-// pgx accepts two spellings and both appear in the wild, so both are handled:
-// the URL form (postgres://user:pass@host:5432/fleet?sslmode=disable) and the
-// keyword form (host=localhost dbname=fleet user=fleet).
-//
-// It returns ONLY the database name, never the DSN. The DSN carries the
-// password, and this value is logged at startup and served over HTTP by
-// /healthz — so returning anything wider would publish a credential. Returns ""
-// when the DSN cannot be parsed, which callers must treat as "unknown" rather
-// than as a match.
-func databaseNameFromDSN(dsn string) string {
-	if u, err := url.Parse(dsn); err == nil && u.Scheme != "" {
-		// Path is "/fleet"; TrimPrefix leaves the bare name. A DSN with no
-		// database at all leaves this empty, which is the correct answer.
-		return strings.TrimPrefix(u.Path, "/")
-	}
-
-	for _, field := range strings.Fields(dsn) {
-		if name, ok := strings.CutPrefix(field, "dbname="); ok {
-			return name
-		}
-	}
-	return ""
 }
 
 func envOr(key, fallback string) string {

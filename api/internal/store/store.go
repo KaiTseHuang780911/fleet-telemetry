@@ -3,7 +3,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -94,7 +93,11 @@ func (s *Store) Ping(ctx context.Context) error {
 // this value, and every disagreement fails open. One parser, and it belongs to
 // Postgres. See ADR-019.
 func (s *Store) CurrentDatabase(ctx context.Context) (string, error) {
-	return "", errors.New("CurrentDatabase: not implemented")
+	var name string
+	if err := s.pool.QueryRow(ctx, `SELECT current_database()`).Scan(&name); err != nil {
+		return "", fmt.Errorf("query current database: %w", err)
+	}
+	return name, nil
 }
 
 // Vehicle is the API representation of a tracked vehicle.

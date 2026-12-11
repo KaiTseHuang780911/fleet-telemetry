@@ -73,3 +73,22 @@ child.on('error', (err) => {
 child.on('exit', (code, signal) => {
   process.exit(signal ? 128 + (os.constants.signals[signal] ?? 0) : (code ?? 0));
 });
+
+// Forward termination instead of dying and orphaning the child.
+//
+// Node's default SIGINT/SIGTERM handling exits this process immediately, which
+// leaves `go run` and the binary it spawned alive and still holding the port —
+// the stale-artifact trap CLAUDE.md lists five instances of, except here you
+// get it by pressing Ctrl+C. Registering a listener replaces that default, so
+// the wrapper now waits for the child's own graceful shutdown and the `exit`
+// handler above is what ends it.
+//
+// Note the Windows limit: `shell: true` means the child is cmd.exe, and
+// TerminateProcess does not walk its descendants, so this only reliably reaches
+// `go run` on POSIX. Interactive Ctrl+C still works on Windows because the
+// console delivers it to the whole process group without anyone's help.
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => {
+    child.kill(signal);
+  });
+}

@@ -327,7 +327,7 @@ NULL`) that made the 1,500 stray debug rows removable on 2026-10-31.
 Two live traps were removed in the process. **`npm run dev` was `run-p dev:api dev:sim`**,
 so the most obvious command in the repo started the simulator against the real database;
 it is now just `dev:api`, with `dev:all` for API + dashboard. And **`SIM_API_URL`
-defaulted to 8080**, the real API; the compiled-in default is now 8081.
+defaulted to 8080**, the real API; the compiled-in default is now 8090.
 
 The guard is mechanical, not documentary: `GET /healthz` reports the database it serves,
 and the simulator preflights it against `SIM_ALLOW_DATABASE` (default `fleet_demo`),
@@ -338,7 +338,7 @@ escape hatch `SIM_ALLOW_DATABASE=fleet` exists, logs loudly, and is never right.
 ```powershell
 npm run db:setup      # creates fleet_demo too — needs the postgres superuser password
 npm run demo:migrate  # then
-npm run demo:api      # :8081 against fleet_demo
+npm run demo:api      # :8090 against fleet_demo
 npm run demo:sim      # refuses any other database
 npm run demo:reset    # drops and recreates fleet_demo only
 ```

@@ -60,7 +60,7 @@ func run(logger *slog.Logger) error {
 		// Defaults to the DEMO port, not the real API's 8080. With no .env at
 		// all — a fresh clone, a CI job — the compiled-in default must not
 		// point at the corpus. See docs/adr/019-demo-data-isolation.md.
-		apiURL    = envOr("SIM_API_URL", "http://localhost:8081")
+		apiURL    = envOr("SIM_API_URL", "http://localhost:8090")
 		vehicles  = envInt("SIM_VEHICLES", 10)
 		seed      = int64(envInt("SIM_SEED", 42))
 		tick      = time.Duration(envInt("SIM_TICK_MS", 1000)) * time.Millisecond

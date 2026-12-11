@@ -229,9 +229,16 @@ func Detect(vehicleID uuid.UUID, samples []store.Sample, cfg Config, opts ...Det
 //
 // windowEnd is when the derivation window closes, or the zero Time when the
 // caller did not say. It only decides whether a cluster running to the last
-// sample is still open or merely stale. See ADR-013.
+// sample is still open or abandoned. See ADR-013.
 func detectStops(vehicleID uuid.UUID, samples []store.Sample, cfg Config, windowEnd time.Time) []store.StopEvent {
 	stops := []store.StopEvent{}
+
+	// Read BEFORE the accuracy gate, which is the opposite of everything below
+	// and is the point. The abandon horizon asks "have I heard from this device
+	// at all?", and a 300 m fix cannot place the vehicle but is still the device
+	// making contact. The gap rule asks about placement and so reads usable
+	// samples only; this asks about contact and so reads every delivery.
+	newestReceived := newestReceivedAt(samples)
 
 	// Gate the input before clustering, not after. A sample too imprecise to
 	// place inside a 50 m radius must not influence the dwell window either,
@@ -282,21 +289,32 @@ func detectStops(vehicleID uuid.UUID, samples []store.Sample, cfg Config, window
 			// The cluster ran to the end of the window, so the vehicle may
 			// still be there. Leaving departed_at nil says "not known to have
 			// left" rather than inventing a departure at the last sample —
-			// but only while the evidence is fresh. "Still there" is a claim
-			// about the present, and a fix older than StopMaxGap does not
-			// support it, which is how two stops anchored to 40-day-old fixes
-			// stayed open in live data.
+			// until the server has given up on hearing from the device at all,
+			// which is what closed two live stops anchored to 40-day-old fixes.
 			//
-			// A zero windowEnd means the caller did not say when the window
-			// ends, and gets the pre-ADR-013 answer: reaching the last sample
-			// is enough. Freshness is measured against the window end rather
-			// than wall-clock now, so re-deriving a past window leaves a stop
-			// open at that window's edge — the only thing that window's
-			// evidence can support. ADR-013.
-			stale := !windowEnd.IsZero() && windowEnd.Sub(last.RecordedAt) > cfg.StopMaxGap
+			// Measured on received_at, never on recorded_at. recorded_at
+			// falling behind the server's clock means "evidence has not
+			// arrived yet", not "nothing happened": the offline queue drains
+			// hours-old readings in one batch, and a verified ~90-minute
+			// transport failure would otherwise have stamped an invented
+			// departure on every pass for its whole duration.
+			//
+			// Three ways this declines to close a stop, all deliberate:
+			//   - a zero windowEnd, meaning the caller did not say when the
+			//     window ends, which keeps the pre-ADR-013 answer;
+			//   - a zero newestReceived, meaning nothing said when the
+			//     evidence arrived. Reading the zero value literally measures
+			//     the horizon from year 1 and closes every open stop in the
+			//     fleet, so the defect would re-enter through the data layer;
+			//   - exactly StopAbandonAfter, which has not passed it. Inclusive,
+			//     consistent with the dwell and gap boundaries.
+			//
+			// See ADR-013's 2026-12-11 amendment.
+			abandoned := !windowEnd.IsZero() && !newestReceived.IsZero() &&
+				windowEnd.Sub(newestReceived) > cfg.StopAbandonAfter
 
 			var departedAt *time.Time
-			if j < len(samples) || stale {
+			if j < len(samples) || abandoned {
 				departedAt = &departed
 			}
 
@@ -320,6 +338,28 @@ func detectStops(vehicleID uuid.UUID, samples []store.Sample, cfg Config, window
 	}
 
 	return stops
+}
+
+// newestReceivedAt is the most recent time the server stored any of these
+// samples, or the zero Time when none of them says.
+//
+// Deliberately takes every sample, including ones usableForStops rejects: the
+// abandon horizon asks whether the device is in contact, not whether it is
+// placeable. A zero ReceivedAt simply loses the max comparison, so a window
+// where nothing carries the field returns zero and nothing is abandoned.
+//
+// Scoped to the window Detect was given, not the vehicle's whole history, which
+// is why DERIVE_LOOKBACK_MS must be at least StopAbandonAfter. The true answer
+// would need a max(received_at) query and an interface change for a case this
+// does not reach. See ADR-013.
+func newestReceivedAt(samples []store.Sample) time.Time {
+	var newest time.Time
+	for _, s := range samples {
+		if s.ReceivedAt.After(newest) {
+			newest = s.ReceivedAt
+		}
+	}
+	return newest
 }
 
 // usableForStops drops samples too imprecise to take part in stop detection.

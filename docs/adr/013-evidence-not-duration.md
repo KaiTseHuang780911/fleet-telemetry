@@ -96,6 +96,10 @@ continuously re-observed; silence ends the span rather than extending it.
 
 ## Decided while writing the tests, 2026-12-11
 
+*Point 1 below reasons about the original point 4, which the amendment further
+down replaces. It is kept as the record of what was decided and when; where the
+two disagree, the amendment wins.*
+
 Five questions the Decision above did not answer. Settled here rather than left
 to whatever the implementation happened to do.
 
