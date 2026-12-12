@@ -312,8 +312,12 @@ absence of departure; **019** why simulated data lives in its own database.
   mtime, and verify build-affecting changes in the *packaged* manifest or in bytecode
   (`javap -c`), not in the source file.
 
-**Phase 6 is in progress** on branch `phase-6-evidence-rules`. ADR-013 is written and the
-demo-data isolation it depends on (ADR-019) is built; the detector change itself is next.
+**Phase 6 is in progress** on branch `phase-6-evidence-rules`. ADR-013 is written, the
+demo-data isolation it depends on (ADR-019) is built, and the gap rule — points 1, 2, 3
+and 5 — is implemented on **both** detectors. Point 4, the abandon horizon, was **cut**
+after a second review found it could never fire; it moves to a sweep designed with
+ADR-014's 8 h backstop, because closing an abandoned stop is an `UPDATE` to an old row
+while derivation is a `REPLACE` of a window. The open-stops-forever gap stays open.
 2f is deferred and 3e landed 2026-12-10, so phases 1, 2 and 4 are closed. Phase 3 remains
 partial and **phase 5 is deliberately after phase 10** — the order is 6, 7, 8, 9, 10, 5, 11.
 
@@ -499,8 +503,12 @@ data however long it runs.
   **232h 38m**, arrived 10-20 15:44:44, no fixes at all for 207.9 h, next fix 3 m from the
   anchor — inside the radius, so `lastInsideAt` advanced across the whole gap — then a fix
   at 58 m closed it at 10-30 08:22:48. The fix is a staleness rule on the input side, not
-  on departure. Wants ADR-009, and the server's derivation needs the same rule or the two
-  sides disagree by construction.
+  on departure, and the server's derivation needs the same rule or the two sides disagree
+  by construction. **Addressed by ADR-013's gap rule** (`StopMaxGap` / `maxGapMs`, 10 min),
+  implemented on both detectors on `phase-6-evidence-rules` and shipped to the device
+  2026-12-12 — **not yet merged**. Two caveats: the device cannot retroactively repair
+  stops it has already recorded, so the 232 h row stays until it ages out, and the derived
+  side only changes once derivation is re-run over the affected window.
 - **Readings from the debug Record buttons bypass the detector.** `detectStops` is called
   only from `src/location/task.ts`; `record()` enqueues straight to the outbox. Synthetic
   readings therefore reach Postgres without updating detector state, and the server derives
@@ -537,9 +545,20 @@ data however long it runs.
   It now carries a Δt histogram, an **Exact agreement** card and a **Median |Δt|** card, and
   the copy says outliers rather than thresholds. The means stay, because the contrast between
   a mean of 5.3 s and a median of 0 s is the point.
-- **Seven client-only stops are unmatchable legacy.** They were recorded on-device under the
-  old 90 s dwell threshold, below the server's 120 s, so nothing can pair them. Raising the
-  device to 120 s only stops *new* ones; these age out rather than being deleted.
+- **Unmatchable client-only stops kept being *created* until 2026-12-12, and this entry
+  used to deny it.** They are recorded on-device under a 90 s dwell, below the server's
+  120 s, so nothing can pair them. ADR-012 raised the device to 120 s on 2026-11-12 — **in
+  the source only**. The phone went on running the 2026-10-28 APK, so for a month the
+  device kept manufacturing stops the server is structurally unable to match: two on
+  2026-12-11 alone, of **102 s and 110 s**, both arithmetically impossible under a 120 s
+  threshold. Found by querying `/v1/vehicles/{id}/stops` on 2026-12-12 rather than by
+  reading the code, which said the right thing throughout. The APK was rebuilt and
+  installed that day with ADR-012's device half and ADR-013's gap rule; verified in the
+  Hermes bundle, where int32 `120000` appears and `90000` does not. Existing unmatchable
+  stops age out rather than being deleted. **An ADR that changes `mobile/` is not in
+  effect until an APK ships** — the recurring failure mode above, disguised as a
+  measurement claim, and the first instance where the stale artifact was corrupting the
+  data rather than just the demo.
 - The dashboard's vehicle screen is reachable only through a fleet-board link. There is no
   vehicle switcher on the screen itself, so changing vehicle means going back to the board.
   Harmless with one vehicle; the first thing to notice with ten.
