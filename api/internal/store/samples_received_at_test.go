@@ -8,16 +8,20 @@ import (
 	"github.com/google/uuid"
 )
 
-// Derivation's abandon horizon reads received_at, so SamplesForDerivation has
-// to return it. Nothing else in the service reads that column on this path,
-// which is exactly why it can be missing from the SELECT while every unit test
-// of Detect passes: the fixtures set the field by hand and the query does not.
+// received_at is carried on Sample for the deferred abandon sweep — the one
+// that will close stops on vehicles the server has stopped hearing from, cut
+// out of ADR-013 with point 4 on 2026-12-11 and to be designed alongside
+// ADR-014's 8 h shift backstop. Plumbed ahead of its consumer deliberately:
+// the column is free, the query change is three lines, and the sweep needs
+// both.
 //
-// A zero ReceivedAt is not a harmless default here. ADR-013's amendment closes
-// an open stop once the newest received_at is older than StopAbandonAfter, and
-// the zero time is older than everything — so an unselected column would stamp
-// an invented departure on every open stop in the fleet, which is the defect
-// the amendment exists to remove.
+// Which is precisely why this test exists. No production code reads
+// Sample.ReceivedAt today, so dropping received_at from the SELECT in
+// SamplesForDerivation would break nothing visible and no unit test of Detect
+// would notice — those fixtures set the field by hand. This is the only thing
+// standing between the column and a silent regression, and it pins the
+// property the sweep will depend on: the two clocks stay distinct, with
+// received_at strictly after recorded_at for a drained backlog.
 //
 // Needs a real Postgres; testStore skips without TEST_DATABASE_URL.
 func TestSamplesForDerivationReturnsTheServerReceiveTime(t *testing.T) {
@@ -77,7 +81,9 @@ func TestSamplesForDerivationReturnsTheServerReceiveTime(t *testing.T) {
 		}
 		// The two clocks must stay distinct through the round trip. Returning
 		// recorded_at in both fields would satisfy every assertion above
-		// except this one, and would reintroduce the defect silently.
+		// except this one, and a sweep reading it would then measure the
+		// device's silence on the device's own clock — the exact mistake that
+		// got ADR-013's first attempt at the horizon amended away.
 		if !sm.ReceivedAt.After(sm.RecordedAt) {
 			t.Errorf("sample %d ReceivedAt %v is not after RecordedAt %v; this backlog was stored long after it was recorded",
 				i, sm.ReceivedAt.UTC(), sm.RecordedAt.UTC())
