@@ -233,7 +233,7 @@ threshold, so a static import here would **not** trip the notice that catches Ma
 The grep is the check.
 
 The mobile app is at `/mobile`: Expo SDK 57, RN 0.86, TypeScript strict plus
-`noUncheckedIndexedAccess`. **241 unit tests across 16 files.** Slice 1 is the durable
+`noUncheckedIndexedAccess`. **252 unit tests across 16 files.** Slice 1 is the durable
 offline outbox, 2 is background location through a foreground service, 2c is on-device
 arrival detection, 2e is the route map.
 
@@ -469,7 +469,9 @@ data however long it runs.
 
 **Known gaps, deliberately not hidden:**
 - Detection thresholds in the derivation pass are untuned guesses — but no longer *different*
-  guesses from the device's. All four match by construction since ADR-012; keep them that way.
+  guesses from the device's. **All five** match by construction — four since ADR-012, plus
+  `StopMaxGap`/`maxGapMs` since ADR-013 — and keeping them that way is not optional: a rule
+  applied to one detector only manufactures disagreement that measures nothing.
 - Derivation truncates trips straddling the window's start edge.
 - **Trips still read the unfiltered position stream**, so a 373 m fix contributes to a trip's
   distance even though it cannot anchor a stop. Deliberate — changing it would move every
@@ -526,8 +528,10 @@ data however long it runs.
   because every API replica running derivation duplicates the work, and no external
   scheduler exists yet. Before 2026-11-05 this was unset everywhere, which is how
   reconciliation fell six weeks behind without anything looking wrong. See ADR-009.
-- Detection thresholds (**120 s** dwell, 50 m radius, 1 m/s still-speed, 50 m accuracy)
-  remain guesses — but all four now match on both sides, and the delta finally measures
+- Detection thresholds (**120 s** dwell, 50 m radius, 1 m/s still-speed, 50 m accuracy,
+  **10 min max gap**) remain guesses — but all five now match on both sides (the gap is
+  ADR-013's, and `TestDefaultConfigSharesFiveGatesWithTheDevice` pins the set), and the
+  delta finally measures
   detector disagreement rather than a filtering mismatch. **The +20.3 s bias is fixed; see
   ADR-012.** It was never a threshold: both detectors report arrival as the anchor sample's
   own timestamp, so they should have agreed exactly, and the server was anchoring on

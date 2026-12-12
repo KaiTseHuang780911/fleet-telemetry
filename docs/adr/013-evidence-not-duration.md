@@ -1,6 +1,8 @@
 # ADR-013: A stop is evidence of presence, not an absence of departure
 
-- **Status:** accepted
+- **Status:** accepted for points 1, 2, 3 and 5. **Point 4 is withdrawn** — see
+  "Cut 2026-12-11, after a second review" below. It is not implemented, and the
+  Decision list below is not safe to reimplement from without reading that section.
 - **Date:** 2026-12-11
 
 ## Context
@@ -88,11 +90,18 @@ continuously re-observed; silence ends the span rather than extending it.
    from `samples[j-1]`. Writing it down makes the gap rule a consequence of the
    existing semantic rather than a new one.
 
-4. **A stop stays open only while the evidence is fresh.** A cluster running to
-   the end of the window is left open — `departed_at` nil, "not known to have
-   left" — only when the last usable fix is within `StopMaxGap` of the window's
-   end. Otherwise it closes at that last fix. "Still there" is a claim about the
-   present, and a 40-day-old fix does not support it.
+4. **WITHDRAWN 2026-12-11 — do not implement from this entry.** See "Cut
+   2026-12-11, after a second review" below for why; the text is kept only as the
+   record of what was decided and then retracted. It read: *"A stop stays open
+   only while the evidence is fresh. A cluster running to the end of the window is
+   left open — `departed_at` nil, 'not known to have left' — only when the last
+   usable fix is within `StopMaxGap` of the window's end. Otherwise it closes at
+   that last fix. 'Still there' is a claim about the present, and a 40-day-old fix
+   does not support it."*
+
+   In the shipped code a stop is open precisely when its cluster runs to the last
+   usable sample — the pre-ADR-013 rule, unchanged. The gap rule still closes
+   stops, because a cluster cut short by `StopMaxGap` leaves samples behind it.
 
 ## Decided while writing the tests, 2026-12-11
 
