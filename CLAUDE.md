@@ -402,11 +402,27 @@ empty queue. Release SHA-1 is
 - *Slice 2, sustained.* A 45-minute drive produced 101 real fixes (7.5-352 m accuracy, up to
   19.6 m/s) through the background task and the offline queue, plus three on-device stops of
   6m18s, 2m36s and 12m32s. Four days of tracking since: **3,200+ positions, 30 client stops**.
-- *Slice 2c, reconciled.* Over all history (2026-09-16 to 11-01, 9,622 positions), re-derived
-  **2026-11-12** after ADR-012 equalised the two detectors' input gates: **75 matched pairs,
-  mean |Δt| 5.3 s and 1.2 m**, with **71 of the 75 identical in both time and place**, and
-  **11 client-only / 3 derived-only** out of 86 client and 78 derived stops.
-  Supersedes the **68 pairs / 21.4 s / 18.4 m / 18 client-only / 23 derived-only** of
+- *Slice 2c, reconciled.* Re-derived **2026-12-12** over all history, after ADR-013's gap
+  rule landed on the server: **79 matched pairs, mean |Δt| 5.5 s and 1.6 m**, median |Δt|
+  **0 s**, with **74 of the 79 identical in both time and place**, and **17 client-only /
+  41 derived-only** out of 96 client and 120 derived stops. The four outliers are still
+  69–120 s and still all in one direction — the unfixed `foldFix` mechanism below.
+  **`derived_only` rising from 3 to 41 is the gap rule working, not a regression**, and it
+  is the number here most likely to be misread. The server can be recomputed and the device
+  cannot: re-derivation rewrote every derived stop under the new rule, while the client's
+  historical rows are frozen as the old detector recorded them — so the server now reports
+  short evidenced stops where the device still holds one long absorbed one. The sharpest
+  case: the derived stop arriving 2026-10-20 15:44:44 was **232.6 h** and is now
+  **4.7 min**, followed by nothing at all across the 207.9 h silence, while the client's
+  232.6 h row for that same arrival is untouched. **Every derived stop over 24 h is gone** —
+  380.4 h, 232.6 h and 42.5 h all split — while the three client stops over 24 h remain, to
+  age out rather than be repaired. Expect the two sides to re-converge for data recorded
+  after 2026-12-12, the first day the phone ran the gap rule too.
+  Supersedes **75 matched pairs, mean |Δt| 5.3 s and 1.2 m, 71 of 75 identical, 11
+  client-only / 3 derived-only** out of 86 client and 78 derived stops, re-derived
+  2026-11-12 after ADR-012 equalised the two detectors' input gates over the same 9,622
+  positions (2026-09-16 to 11-01). That in turn superseded the
+  **68 pairs / 21.4 s / 18.4 m / 18 client-only / 23 derived-only** of
   2026-11-05, which was correct for the code then running. That measurement is what exposed
   the bias ADR-012 fixed, so the improvement is a change of *code*, not of data — the same
   9,622 positions produce both. Before that, a 53-pair / 19.8 s / 19.9 m figure of
@@ -463,9 +479,17 @@ Start-Process bin\api.exe -WorkingDirectory E:\Claude\fleet-telemetry
 `-WorkingDirectory` matters: `main.go` loads `.env` from the **current directory**, so a
 process started elsewhere silently runs on defaults — no `DERIVE_INTERVAL_MS`, no derivation
 loop, and nothing in the log to say so. Real env vars win over `.env`, which is how a one-off
-full re-derivation is driven: `DERIVE_LOOKBACK_MS=5184000000 ./bin/api.exe derive` (60 days,
-~120 ms). The in-process loop only ever looks back 24 h, so it will **not** touch historical
+full re-derivation is driven: `DERIVE_LOOKBACK_MS=7776000000 ./bin/api.exe derive` (90 days,
+~85 ms). The in-process loop only ever looks back 24 h, so it will **not** touch historical
 data however long it runs.
+
+⚠️ **The lookback is relative to now, so "full" has an expiry date.** This read 60 days
+(`5184000000`) until 2026-12-12, which was correct when written on 2026-11-12 — 60 days then
+reached past the first position on 2026-09-16. It no longer does, and nothing says so: the
+run succeeds, logs a cheerful summary, and silently leaves the oldest weeks on whatever the
+previous detector produced. Caught on 2026-12-12 only because the 60-day pass reported
+`from=2026-10-13` and the 380.4 h stop it was meant to split arrived 09-20. **Check the
+`from=` in the log against the oldest position before believing a re-derivation was full.**
 
 **Known gaps, deliberately not hidden:**
 - Detection thresholds in the derivation pass are untuned guesses — but no longer *different*
@@ -482,21 +506,22 @@ data however long it runs.
   Because an open stop overlaps every later window, it comes back from *every* query. Real,
   visible in production data, unhandled — and now visible on the reconciliation screen,
   which renders an open stop's running duration at full size rather than hiding it.
-  Measured against live data **2026-11-12**, after the ADR-012 re-derivation: **three**
-  stops are open, still not one.
+  Measured against live data **2026-12-12**, after the ADR-013 re-derivation: **three**
+  stops are open, still not one — but only *one* of them is this defect.
 
-  | source | arrived | open for |
-  |---|---|---|
-  | client | 2026-09-20 20:27:06 -07:00 | 53d |
-  | client | 2026-10-31 21:14:11 -07:00 | 12d |
-  | derived | 2026-10-31 21:14:11 -07:00 | 12d |
+  | source | arrived | open for | what it is |
+  |---|---|---|---|
+  | client | 2026-09-20 20:27:06 -07:00 | 82d | the defect |
+  | client | 2026-12-11 20:07:50 -07:00 | hours | the vehicle is genuinely parked |
+  | derived | 2026-12-11 20:07:50 -07:00 | hours | same, and pairs at 0 s / 0 m |
 
-  The derived row was at **21:19:14** before ADR-012 and is now identical to the client's
-  to the millisecond, so those two pair at 0 s / 0 m. The 09-20 client stop is matched to a
-  derived stop that has *closed*: the server says the vehicle left, the device never noticed,
-  which is this gap in one row. Earlier versions of this entry claimed one *derived* row open
-  since **2026-09-17 14:47:07** (it closed 09-18 14:16:44 on both sides). That makes four
-  successive corrections here. **Re-read it from the API before quoting it**; the
+  Note the gap rule did **not** close the 09-20 client row and could not: that stop was
+  recorded on the device under the old detector, and nothing re-derives client stops. It is
+  matched to a derived stop that has *closed* — the server says the vehicle left, the
+  device never noticed — which is this gap in one row. The 2026-10-31 pair that stood here
+  on 2026-11-12 has since closed on both sides (the client row at 195.4 h). Earlier versions
+  claimed one *derived* row open since **2026-09-17 14:47:07** (it closed 09-18 14:16:44 on
+  both sides). That makes five successive corrections here. **Re-read it from the API before quoting it**; the
   reconciliation screen shows the current answer.
 - **A long silence that ends where it began absorbs the gap into the stop.** `foldFix`
   already closes a stop at the last fix seen *inside* the radius rather than at the
