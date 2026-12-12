@@ -137,7 +137,49 @@ to whatever the implementation happened to do.
    gates apply to it unchanged — a moving fix cannot anchor the new stop any
    more than it could anchor the old one.
 
-## Amended 2026-12-11, after review: point 4 conflated two questions
+## Cut 2026-12-11, after a second review: point 4 leaves this ADR entirely
+
+**The abandon horizon is not in this slice.** Points 1, 2, 3 and 5 — the gap
+rule on both detectors — ship. Point 4 does not, and the two sections below are
+kept as the record of why it took two attempts to find that out.
+
+Review found the shipped horizon **could never fire**. The arithmetic:
+`SamplesForDerivation` filters on `recorded_at >= from`, and `received_at` is
+never earlier than `recorded_at`, so `windowEnd - newestReceived` is at most the
+lookback. With `DERIVE_LOOKBACK_MS` and `StopAbandonAfter` both at 24 h, the
+strict `>` is unsatisfiable. The rule was dead code, and every test that proved
+it worked passed a `windowEnd` far beyond the window the runner actually uses —
+which is the lesson worth keeping from this.
+
+Widening the lookback does not rescue it. `VehiclesWithPositionsIn` also filters
+on `recorded_at`, so a device silent longer than the window is never handed to
+`Detect` at all. And including such vehicles would be worse than useless:
+`ReplaceDerived` **deletes** the window's derived rows and reinserts whatever
+`Detect` returns, so a vehicle with no samples in the window loses its open stop
+rather than having it closed.
+
+That third point is the real finding, and it is structural rather than a bug.
+**Closing an abandoned stop is an `UPDATE` to an old row. Derivation is a
+`REPLACE` of a window.** No arrangement of thresholds reconciles those, which is
+why two attempts at this failed in two unrelated ways: the first invented
+departures during an upload outage, the second could not fire.
+
+It belongs to a separate sweep that updates `departed_at` on open stops whose
+vehicle has not been heard from — and that is the same shape as the 8 h backstop
+ADR-014 already owes for shifts. The two should be designed together rather than
+one of them bolted onto a detector that cannot express it.
+
+Consequently `StopAbandonAfter`, `WithWindowEnd` and `DERIVE_STOP_ABANDON_MS`
+are removed, and the "stop stays open while its evidence is fresh" behaviour
+reverts to what it always was: open exactly when the cluster runs to the last
+usable sample. **The known gap about stops that stay open forever is still open**
+and is explicitly not addressed here.
+
+`store.Sample.ReceivedAt` and its query change are kept, with no consumer. The
+sweep needs them, the column is free, and the test that pins `received_at` as
+strictly after `recorded_at` is worth more than the three lines it costs.
+
+## Superseded: amended 2026-12-11, after review: point 4 conflated two questions
 
 Point 4 as first written closes an open stop when its last fix is older than
 `StopMaxGap` relative to the window end. Review found that this **invents
@@ -234,11 +276,11 @@ exactly where it does not. Raising `DERIVE_LOOKBACK_MS` above
   rule. The four 69–120 s outliers are a different mechanism (`foldFix`
   discarding a recoverable anchor) and should survive untouched — if they do
   not, something else moved and wants explaining.
-- **Two of the three open stops should close.** The 2026-09-20 client stop and
-  the 2026-10-31 pair are all anchored to fixes more than 40 days old. Only a
-  genuinely current one may stay open. This closes a known gap that has been
-  open since the corpus began, and it will be visible on the reconciliation
-  screen immediately.
+- ~~**Two of the three open stops should close.**~~ Withdrawn twice over. The
+  abandon horizon is cut (see the top of this ADR), and the claim was wrong even
+  on its own terms: two of those three rows are `source = 'client'`, and
+  `ReplaceDerived` and `detectStops` touch derived rows only. Nothing in this
+  slice can close a stop the device reported.
 - **Predicted, unmeasured: trip counts may rise, with ~0 m trips.** Where
   neither side of a gap meets the dwell, a cluster that used to be one stop
   becomes none — and `detectTrips` then sees those samples as un-parked and
