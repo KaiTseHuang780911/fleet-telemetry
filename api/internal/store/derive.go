@@ -20,8 +20,13 @@ type Sample struct {
 	// ReceivedAt is when the SERVER stored this reading, not when the device
 	// observed it. The two diverge by hours whenever the offline queue drains,
 	// and that difference is the only thing distinguishing "no evidence" from
-	// "evidence that has not arrived yet". ADR-013's abandon horizon is
-	// measured on this clock for exactly that reason.
+	// "evidence that has not arrived yet".
+	//
+	// No production code reads this yet. It is carried for the deferred
+	// abandon sweep — ADR-013's point 4, cut from phase 6 because closing an
+	// abandoned stop is an UPDATE to an old row while derivation is a REPLACE
+	// of a window. samples_received_at_test.go is what stops received_at being
+	// dropped from the SELECT below as unused.
 	ReceivedAt time.Time
 	Lat        float64
 	Lon        float64

@@ -70,21 +70,6 @@ type Config struct {
 	// to one side only manufactures disagreement that measures nothing.
 	StopMaxGap time.Duration
 
-	// StopAbandonAfter: how long the server may hear NOTHING AT ALL from a
-	// device before an open stop is closed at its last observed fix.
-	//
-	// A different question from StopMaxGap and deliberately a different
-	// constant. StopMaxGap asks "is there a hole in the evidence I hold?" —
-	// both samples exist, so the gap is a fact. This asks "have I given up on
-	// hearing from this device?", which is a judgement, and answering it with
-	// ten minutes invents a departure every time the offline queue backs up.
-	//
-	// Measured against the newest received_at, never recorded_at: the question
-	// is about the server's receiving, not the device's recording, and a
-	// drained backlog carries hours-old recorded_at while proving the device is
-	// very much alive. See ADR-013's 2026-12-11 amendment.
-	StopAbandonAfter time.Duration
-
 	// MatchMaxTimeDelta / MatchMaxDistance: how far apart a client-reported and
 	// a server-derived stop may be while still being considered the same event.
 	MatchMaxTimeDelta time.Duration
@@ -127,7 +112,6 @@ func DefaultConfig() Config {
 		StopMinDuration:   120 * time.Second,
 		TripGapDuration:   10 * time.Minute,
 		StopMaxGap:        10 * time.Minute,
-		StopAbandonAfter:  24 * time.Hour,
 		MatchMaxTimeDelta: 120 * time.Second,
 		MatchMaxDistance:  100,
 		StillSpeedMps:     1,
@@ -141,40 +125,11 @@ type Result struct {
 	Stops []store.StopEvent
 }
 
-// DetectOption customises one Detect call.
-//
-// Variadic options rather than a fourth parameter because windowEnd is the
-// only per-run value Detect needs and fifteen existing call sites do not supply
-// it — none of them is testing freshness, so forcing a mechanical edit through
-// all of them would add diff noise and no meaning. Same idiom as
-// api.WithDatabaseName; see the note there for why Go reaches for this.
-type DetectOption func(*detectOptions)
-
-type detectOptions struct {
-	// windowEnd is when the derivation window stops, which is what decides
-	// whether a cluster running to the last sample is still open or merely
-	// stale. Zero means "unknown": callers that do not supply it get the
-	// pre-ADR-013 behaviour, where reaching the last sample is enough to leave
-	// a stop open.
-	windowEnd time.Time
-}
-
-// WithWindowEnd tells Detect when the derivation window ends, so a stop whose
-// last evidence is older than StopMaxGap can be closed rather than left open
-// forever. See ADR-013.
-func WithWindowEnd(t time.Time) DetectOption {
-	return func(o *detectOptions) { o.windowEnd = t }
-}
-
 // Detect reconstructs trips and stops from samples ordered by recorded_at.
 //
 // The shape is a single pass that groups consecutive samples into stop
 // clusters, then treats whatever lies between stops as movement.
-func Detect(vehicleID uuid.UUID, samples []store.Sample, cfg Config, opts ...DetectOption) Result {
-	var o detectOptions
-	for _, opt := range opts {
-		opt(&o)
-	}
+func Detect(vehicleID uuid.UUID, samples []store.Sample, cfg Config) Result {
 	out := Result{Trips: []store.Trip{}, Stops: []store.StopEvent{}}
 	if len(samples) < 2 {
 		// A single sample says where a vehicle was, never that it went
@@ -182,7 +137,7 @@ func Detect(vehicleID uuid.UUID, samples []store.Sample, cfg Config, opts ...Det
 		return out
 	}
 
-	stops := detectStops(vehicleID, samples, cfg, o.windowEnd)
+	stops := detectStops(vehicleID, samples, cfg)
 	trips := detectTrips(vehicleID, samples, stops, cfg)
 
 	// Attach each stop to the trip that arrived at it: the latest trip ending
@@ -226,19 +181,8 @@ func Detect(vehicleID uuid.UUID, samples []store.Sample, cfg Config, opts ...Det
 // A centroid drifts: each new sample pulls it slightly, so a vehicle creeping
 // forward can stay "within radius" indefinitely and a slow crawl reads as a
 // stop. A fixed anchor cannot drift.
-//
-// windowEnd is when the derivation window closes, or the zero Time when the
-// caller did not say. It only decides whether a cluster running to the last
-// sample is still open or abandoned. See ADR-013.
-func detectStops(vehicleID uuid.UUID, samples []store.Sample, cfg Config, windowEnd time.Time) []store.StopEvent {
+func detectStops(vehicleID uuid.UUID, samples []store.Sample, cfg Config) []store.StopEvent {
 	stops := []store.StopEvent{}
-
-	// Read BEFORE the accuracy gate, which is the opposite of everything below
-	// and is the point. The abandon horizon asks "have I heard from this device
-	// at all?", and a 300 m fix cannot place the vehicle but is still the device
-	// making contact. The gap rule asks about placement and so reads usable
-	// samples only; this asks about contact and so reads every delivery.
-	newestReceived := newestReceivedAt(samples)
 
 	// Gate the input before clustering, not after. A sample too imprecise to
 	// place inside a 50 m radius must not influence the dwell window either,
@@ -288,33 +232,9 @@ func detectStops(vehicleID uuid.UUID, samples []store.Sample, cfg Config, window
 
 			// The cluster ran to the end of the window, so the vehicle may
 			// still be there. Leaving departed_at nil says "not known to have
-			// left" rather than inventing a departure at the last sample —
-			// until the server has given up on hearing from the device at all,
-			// which is what closed two live stops anchored to 40-day-old fixes.
-			//
-			// Measured on received_at, never on recorded_at. recorded_at
-			// falling behind the server's clock means "evidence has not
-			// arrived yet", not "nothing happened": the offline queue drains
-			// hours-old readings in one batch, and a verified ~90-minute
-			// transport failure would otherwise have stamped an invented
-			// departure on every pass for its whole duration.
-			//
-			// Three ways this declines to close a stop, all deliberate:
-			//   - a zero windowEnd, meaning the caller did not say when the
-			//     window ends, which keeps the pre-ADR-013 answer;
-			//   - a zero newestReceived, meaning nothing said when the
-			//     evidence arrived. Reading the zero value literally measures
-			//     the horizon from year 1 and closes every open stop in the
-			//     fleet, so the defect would re-enter through the data layer;
-			//   - exactly StopAbandonAfter, which has not passed it. Inclusive,
-			//     consistent with the dwell and gap boundaries.
-			//
-			// See ADR-013's 2026-12-11 amendment.
-			abandoned := !windowEnd.IsZero() && !newestReceived.IsZero() &&
-				windowEnd.Sub(newestReceived) > cfg.StopAbandonAfter
-
+			// left" rather than inventing a departure at the last sample.
 			var departedAt *time.Time
-			if j < len(samples) || abandoned {
+			if j < len(samples) {
 				departedAt = &departed
 			}
 
@@ -338,28 +258,6 @@ func detectStops(vehicleID uuid.UUID, samples []store.Sample, cfg Config, window
 	}
 
 	return stops
-}
-
-// newestReceivedAt is the most recent time the server stored any of these
-// samples, or the zero Time when none of them says.
-//
-// Deliberately takes every sample, including ones usableForStops rejects: the
-// abandon horizon asks whether the device is in contact, not whether it is
-// placeable. A zero ReceivedAt simply loses the max comparison, so a window
-// where nothing carries the field returns zero and nothing is abandoned.
-//
-// Scoped to the window Detect was given, not the vehicle's whole history, which
-// is why DERIVE_LOOKBACK_MS must be at least StopAbandonAfter. The true answer
-// would need a max(received_at) query and an interface change for a case this
-// does not reach. See ADR-013.
-func newestReceivedAt(samples []store.Sample) time.Time {
-	var newest time.Time
-	for _, s := range samples {
-		if s.ReceivedAt.After(newest) {
-			newest = s.ReceivedAt
-		}
-	}
-	return newest
 }
 
 // usableForStops drops samples too imprecise to take part in stop detection.

@@ -151,12 +151,6 @@ func deriveConfig() derive.Config {
 	cfg.StillSpeedMps = envFloat("DERIVE_STILL_SPEED_MPS", cfg.StillSpeedMps)
 	cfg.MaxAccuracyM = envFloat("DERIVE_MAX_ACCURACY_M", cfg.MaxAccuracyM)
 	cfg.StopMaxGap = envDuration("DERIVE_STOP_MAX_GAP_MS", cfg.StopMaxGap)
-	// Server-only, and not one of the shared gates: the device has no
-	// derivation window and no received_at, so there is nothing for it to
-	// match. Keep it at or below DERIVE_LOOKBACK_MS — the horizon is measured
-	// over the samples in the window, so a horizon wider than the window can
-	// never be reached. See ADR-013's amendment.
-	cfg.StopAbandonAfter = envDuration("DERIVE_STOP_ABANDON_MS", cfg.StopAbandonAfter)
 	return cfg
 }
 
