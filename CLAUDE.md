@@ -347,6 +347,24 @@ npm run demo:sim      # refuses any other database
 npm run demo:reset    # drops and recreates fleet_demo only
 ```
 
+**Run end to end for the first time on 2026-12-15**, because `fleet_demo` did not exist
+until that day. It works, and one real defect fell out of it: **`DERIVE_LOOKBACK_MS` must
+stay larger than `SIM_BACKFILL_MS`.** The simulator starts its clock 48 h in the past and
+runs forward, so a 24 h lookback never overlaps the data — derivation ran on schedule,
+reported no error, and wrote **zero trips and zero derived stops**. The same positions at
+a wider lookback derived normally, so the data was always fine and only the window was
+wrong. `.env.demo.example` now ships 3 days and says why. It fails *silently* because
+`RunPeriodically` logs a pass only when `sum.Vehicles > 0` — correct for the idle case,
+and it makes an unreachable window indistinguishable from an idle system. **Check for
+`derivation pass` lines in the API log before believing the demo is working.** This is the
+demo-stack instance of the lookback-expiry trap recorded above for the real stack.
+
+The guard's *happy* path is proven now too, not only its refusals, and a third refusal
+branch was exercised: pointed at the **Vite dev server** the simulator aborts with
+"preflight response is not JSON" — the Metro-on-8081 scenario `.env.demo.example` warns
+about, reproduced. Counts from these runs are deliberately not quoted anywhere: they are
+simulated.
+
 Demo settings live in `.env.demo` (copy `.env.demo.example`), loaded by
 `scripts/with-env.mjs` — twenty lines of Node rather than a `cross-env` dependency,
 because npm scripts have no portable way to set an environment variable and this repo
