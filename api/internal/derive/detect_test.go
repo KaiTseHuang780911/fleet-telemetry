@@ -61,26 +61,17 @@ type gatedSpec struct {
 	metresNorth float64
 	speedMps    *float32
 	accuracyM   *float32
-
-	// receivedOffset is when the SERVER stored the sample, as an offset from
-	// base. Nil means "received when it was recorded", which is what an online
-	// device with an empty queue looks like; a later offset is what a drained
-	// offline queue looks like. Only ADR-013's abandon horizon reads this
-	// clock, so nearly every literal leaves it nil.
-	receivedOffset *time.Duration
 }
 
 func gatedSamples(specs ...gatedSpec) []store.Sample {
 	out := make([]store.Sample, len(specs))
 	for i, sp := range specs {
 		lat, lon := pointAt(sp.metresNorth)
-		received := sp.offset
-		if sp.receivedOffset != nil {
-			received = *sp.receivedOffset
-		}
 		out[i] = store.Sample{
 			RecordedAt: base.Add(sp.offset),
-			ReceivedAt: base.Add(received),
+			// Detection reads RecordedAt only. An online device with an empty
+			// queue is received when it is recorded, which is what this is.
+			ReceivedAt: base.Add(sp.offset),
 			Lat:        lat,
 			Lon:        lon,
 			SpeedMPS:   sp.speedMps,
