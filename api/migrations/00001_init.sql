@@ -31,8 +31,15 @@ CREATE TABLE positions (
     -- Two clocks, kept separately and never conflated.
     -- recorded_at is the device's clock and cannot be trusted: phones drift,
     -- and a device replaying an offline backlog reports hours-old times.
-    -- received_at is ours. Trip and stop boundaries are never derived from
-    -- recorded_at alone.
+    -- received_at is ours, and is server-only: it is not on the wire, and the
+    -- device's SQLite has no equivalent column.
+    --
+    -- Detection reads recorded_at ONLY. Both detectors report arrival as the
+    -- anchor sample's own timestamp (ADR-012), and a boundary taken from
+    -- arrival time would be wrong for every reading the outbox ever held --
+    -- which is the normal case here, not the exception. received_at earns its
+    -- place as the BRIN key below and as the measure of delivery lag; it is
+    -- deliberately not an input to detection.
     recorded_at  timestamptz NOT NULL,
     received_at  timestamptz NOT NULL DEFAULT now(),
 
