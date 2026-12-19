@@ -36,7 +36,15 @@ func samples(specs ...sampleSpec) []store.Sample {
 	out := make([]store.Sample, len(specs))
 	for i, sp := range specs {
 		lat, lon := pointAt(sp.metresNorth)
-		out[i] = store.Sample{RecordedAt: base.Add(sp.offset), Lat: lat, Lon: lon}
+		out[i] = store.Sample{
+			RecordedAt: base.Add(sp.offset),
+			// Received when recorded: an online device with an empty queue.
+			// Left equal rather than zero because a zero ReceivedAt is a
+			// different fact — see the abandon-horizon tests in gap_test.go.
+			ReceivedAt: base.Add(sp.offset),
+			Lat:        lat,
+			Lon:        lon,
+		}
 	}
 	return out
 }
@@ -61,6 +69,9 @@ func gatedSamples(specs ...gatedSpec) []store.Sample {
 		lat, lon := pointAt(sp.metresNorth)
 		out[i] = store.Sample{
 			RecordedAt: base.Add(sp.offset),
+			// Detection reads RecordedAt only. An online device with an empty
+			// queue is received when it is recorded, which is what this is.
+			ReceivedAt: base.Add(sp.offset),
 			Lat:        lat,
 			Lon:        lon,
 			SpeedMPS:   sp.speedMps,

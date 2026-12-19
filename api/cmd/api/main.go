@@ -144,12 +144,13 @@ func deriveConfig() derive.Config {
 	cfg.TripGapDuration = envDuration("DERIVE_TRIP_GAP_MS", cfg.TripGapDuration)
 	cfg.MatchMaxTimeDelta = envDuration("DERIVE_MATCH_MAX_DELTA_MS", cfg.MatchMaxTimeDelta)
 	cfg.MatchMaxDistance = envFloat("DERIVE_MATCH_MAX_DISTANCE_M", cfg.MatchMaxDistance)
-	// These two must stay equal to the device's own gates in detect.ts, or the
+	// These three must stay equal to the device's own gates in detect.ts, or the
 	// reconciliation delta measures a filtering mismatch rather than detector
 	// disagreement. Overridable all the same, for experiments that change both
-	// sides together. See ADR-012.
+	// sides together. See ADR-012, and ADR-013 for the gap rule.
 	cfg.StillSpeedMps = envFloat("DERIVE_STILL_SPEED_MPS", cfg.StillSpeedMps)
 	cfg.MaxAccuracyM = envFloat("DERIVE_MAX_ACCURACY_M", cfg.MaxAccuracyM)
+	cfg.StopMaxGap = envDuration("DERIVE_STOP_MAX_GAP_MS", cfg.StopMaxGap)
 	return cfg
 }
 
@@ -193,10 +194,36 @@ func run(logger *slog.Logger) error {
 		go derive.NewRunner(st, deriveConfig(), logger).RunPeriodically(writerCtx, interval, lookback)
 	}
 
+	// Which corpus this process is about to serve, logged once at startup.
+	//
+	// The recurring failure mode in this project is a correct binary pointed at
+	// the wrong thing, and until now nothing in the log said which database was
+	// in use. See docs/adr/019-demo-data-isolation.md.
+	//
+	// Asked of the connection, never parsed out of the DSN. pgx lets a dbname
+	// parameter override the URL path and takes the last of repeated keywords,
+	// so a hand-rolled parser can confidently name a database nobody is writing
+	// to — and ADR-019 hangs the simulator's contamination guard on this value.
+	// It also means the password never passes through here: a value from
+	// SELECT current_database() has never seen the DSN.
+	//
+	// On failure, "" — which /healthz reports as unknown and the simulator's
+	// preflight treats as a refusal. That is the direction this must fail in.
+	dbCtx, cancelDBName := context.WithTimeout(context.Background(), 5*time.Second)
+	dbName, err := st.CurrentDatabase(dbCtx)
+	cancelDBName()
+	if err != nil {
+		logger.Warn("could not determine which database is being served; "+
+			"/healthz will report none and the simulator will refuse to write",
+			"err", err)
+		dbName = ""
+	}
+	logger.Info("serving database", "database", dbName)
+
 	addr := ":" + envOr("PORT", "8080")
 	srv := &http.Server{
 		Addr:    addr,
-		Handler: api.NewServer(st, writer, logger).Routes(),
+		Handler: api.NewServer(st, writer, logger, api.WithDatabaseName(dbName)).Routes(),
 		// Without these, a slow or hostile client can hold a connection open
 		// indefinitely. net/http has no default timeouts, which is the single
 		// most common way a Go service falls over in production.

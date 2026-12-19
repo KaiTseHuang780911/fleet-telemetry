@@ -42,10 +42,36 @@ type Server struct {
 	store  Store
 	writer Enqueuer
 	logger *slog.Logger
+
+	// databaseName is reported by /healthz so a client can refuse to write to
+	// the wrong corpus. Empty when the caller did not supply one, which is the
+	// honest answer for the tests that construct a Server over a stub store.
+	// See docs/adr/019-demo-data-isolation.md.
+	databaseName string
 }
 
-func NewServer(s Store, w Enqueuer, logger *slog.Logger) *Server {
-	return &Server{store: s, writer: w, logger: logger}
+// Option customises a Server at construction.
+//
+// Go idiom (functional options): a variadic list of functions that mutate the
+// value being built. It exists because Go has no optional or named parameters,
+// so the alternatives are a constructor per combination or a config struct that
+// every caller must fill in. Adding an option here does not touch a single
+// existing NewServer call — which is the whole point, and why this pattern is
+// everywhere in Go's own ecosystem (http.Server aside, see grpc.DialOption).
+type Option func(*Server)
+
+// WithDatabaseName tells the server which database it is serving, so /healthz
+// can report it.
+func WithDatabaseName(name string) Option {
+	return func(s *Server) { s.databaseName = name }
+}
+
+func NewServer(s Store, w Enqueuer, logger *slog.Logger, opts ...Option) *Server {
+	srv := &Server{store: s, writer: w, logger: logger}
+	for _, opt := range opts {
+		opt(srv)
+	}
+	return srv
 }
 
 // Routes builds the router.

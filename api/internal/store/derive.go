@@ -17,6 +17,17 @@ import (
 // derive.Config and ADR-012.
 type Sample struct {
 	RecordedAt time.Time
+	// ReceivedAt is when the SERVER stored this reading, not when the device
+	// observed it. The two diverge by hours whenever the offline queue drains,
+	// and that difference is the only thing distinguishing "no evidence" from
+	// "evidence that has not arrived yet".
+	//
+	// No production code reads this yet. It is carried for the deferred
+	// abandon sweep — ADR-013's point 4, cut from phase 6 because closing an
+	// abandoned stop is an UPDATE to an old row while derivation is a REPLACE
+	// of a window. samples_received_at_test.go is what stops received_at being
+	// dropped from the SELECT below as unused.
+	ReceivedAt time.Time
 	Lat        float64
 	Lon        float64
 	SpeedMPS   *float32
@@ -67,9 +78,13 @@ func (s *Store) VehiclesWithPositionsIn(ctx context.Context, from, to time.Time)
 // vehicle did, and that happened in device-clock order. A drained backlog
 // arrives in a received_at order that has nothing to do with the route. This is
 // exactly why derivation recomputes a window instead of streaming.
+//
+// received_at is returned all the same, because the one question recorded_at
+// cannot answer is whether the server has heard from the device at all. See
+// ADR-013's abandon horizon.
 func (s *Store) SamplesForDerivation(ctx context.Context, vehicleID uuid.UUID, from, to time.Time) ([]Sample, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT recorded_at, lat, lon, speed_mps, accuracy_m
+		SELECT recorded_at, received_at, lat, lon, speed_mps, accuracy_m
 		  FROM positions
 		 WHERE vehicle_id = $1
 		   AND recorded_at >= $2 AND recorded_at < $3
@@ -83,7 +98,7 @@ func (s *Store) SamplesForDerivation(ctx context.Context, vehicleID uuid.UUID, f
 	out := make([]Sample, 0)
 	for rows.Next() {
 		var sm Sample
-		if err := rows.Scan(&sm.RecordedAt, &sm.Lat, &sm.Lon, &sm.SpeedMPS, &sm.AccuracyM); err != nil {
+		if err := rows.Scan(&sm.RecordedAt, &sm.ReceivedAt, &sm.Lat, &sm.Lon, &sm.SpeedMPS, &sm.AccuracyM); err != nil {
 			return nil, fmt.Errorf("scan sample: %w", err)
 		}
 		out = append(out, sm)

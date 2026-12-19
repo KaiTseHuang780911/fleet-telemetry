@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -56,7 +57,15 @@ func main() {
 
 func run(logger *slog.Logger) error {
 	var (
-		apiURL    = envOr("SIM_API_URL", "http://localhost:8080")
+		// Defaults to the DEMO port, not the real API's 8080. With no .env at
+		// all — a fresh clone, a CI job — the compiled-in default must not
+		// point at the corpus. See docs/adr/019-demo-data-isolation.md.
+		//
+		// Trimmed here, once, so the preflight and every POST build their URL
+		// from the same base. checkTarget trims its own copy and post() did
+		// not, so SIM_API_URL with a trailing slash passed the database guard
+		// and then 404'd every batch on //v1/telemetry.
+		apiURL    = strings.TrimSuffix(envOr("SIM_API_URL", "http://localhost:8090"), "/")
 		vehicles  = envInt("SIM_VEHICLES", 10)
 		seed      = int64(envInt("SIM_SEED", 42))
 		tick      = time.Duration(envInt("SIM_TICK_MS", 1000)) * time.Millisecond
@@ -77,12 +86,22 @@ func run(logger *slog.Logger) error {
 		// offline backlog.
 		timeScale = float64(envInt("SIM_TIME_SCALE", 1))
 		backfill  = time.Duration(envInt("SIM_BACKFILL_MS", 0)) * time.Millisecond
+
+		// Which corpus this simulator is permitted to write to. See the
+		// preflight below and docs/adr/019-demo-data-isolation.md.
+		allowDatabase = envOr("SIM_ALLOW_DATABASE", "fleet_demo")
 	)
 
 	logger.Info("starting simulator",
 		"api", apiURL, "vehicles", vehicles, "seed", seed,
 		"tick_ms", tick.Milliseconds(), "batch_size", batchSize,
-		"time_scale", timeScale, "backfill_ms", backfill.Milliseconds())
+		"time_scale", timeScale, "backfill_ms", backfill.Milliseconds(),
+		"allow_database", allowDatabase)
+
+	preflightClient := &http.Client{Timeout: 5 * time.Second}
+	if err := checkTarget(preflightClient, apiURL, allowDatabase); err != nil {
+		return err
+	}
 
 	fleet := trace.NewFleet(trace.Config{Seed: seed, Vehicles: vehicles})
 
@@ -315,6 +334,60 @@ func reportPeriodically(ctx context.Context, stats *counters, logger *slog.Logge
 				"max_queue_depth", stats.queueHigh.Load())
 		}
 	}
+}
+
+// checkTarget refuses to run against any corpus but the permitted one.
+//
+// The simulator has no database connection of its own — it posts to an API and
+// writes wherever that API happens to point. Nothing in the request says
+// "synthetic", the vehicles table has no column to mark it, and a simulated
+// reading carries a plausible accuracy, so it does not even have the accidental
+// tell (accuracy_m IS NULL) that made the 1,500 stray debug rows removable on
+// 2026-10-31. Contamination here is permanent.
+//
+// So the check is a precondition, not a warning: a mismatch returns an error
+// and nothing is posted. It fails closed on every uncertainty — an API too old
+// to report its database, an unreachable one, a malformed reply — because the
+// cost of a false stop is retyping one environment variable and the cost of a
+// false go is the corpus this project's headline numbers come from.
+func checkTarget(client *http.Client, apiURL, allowDatabase string) error {
+	req, err := http.NewRequest(http.MethodGet, strings.TrimSuffix(apiURL, "/")+"/healthz", nil)
+	if err != nil {
+		return fmt.Errorf("building preflight request for %s: %w", apiURL, err)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("preflight to %s failed (is the demo API running?): %w", apiURL, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("preflight to %s returned %d, refusing to post", apiURL, resp.StatusCode)
+	}
+
+	var health struct {
+		Database string `json:"database"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&health); err != nil {
+		return fmt.Errorf("preflight response from %s is not JSON: %w", apiURL, err)
+	}
+
+	if health.Database == "" {
+		return fmt.Errorf(
+			"%s did not report a database name, so the simulator cannot tell which corpus it would write to; "+
+				"this API predates docs/adr/019 — rebuild it", apiURL)
+	}
+
+	if health.Database != allowDatabase {
+		return fmt.Errorf(
+			"refusing to run: %s is serving database %q but SIM_ALLOW_DATABASE is %q. "+
+				"Simulated readings cannot be distinguished from real ones once written. "+
+				"Start the demo API (npm run demo:api) or set SIM_ALLOW_DATABASE=%s deliberately",
+			apiURL, health.Database, allowDatabase, health.Database)
+	}
+
+	return nil
 }
 
 func envOr(key, fallback string) string {

@@ -47,6 +47,29 @@ type Config struct {
 	// invent distance that never happened.
 	TripGapDuration time.Duration
 
+	// StopMaxGap: a gap between consecutive usable samples longer than this
+	// ends the stop, at the earlier sample. Fixes after the gap start a fresh
+	// candidate.
+	//
+	// The mirror of TripGapDuration, and it exists because its absence was
+	// measured. Without it the cluster loop advanced on distance alone, so a
+	// device that went quiet and came back inside the radius had the whole
+	// silence absorbed into the dwell: a 380.4 h derived stop, and a 232.6 h
+	// stop that appeared on BOTH detectors to the millisecond, where the
+	// vehicle was observed twice a fortnight apart and everything between was
+	// assumed. Inventing distance was already forbidden; this forbids inventing
+	// presence. See ADR-013.
+	//
+	// Equal to TripGapDuration by default but a separate knob, because the two
+	// answer different questions — "may I draw a line across this?" versus "do
+	// I still have evidence the vehicle is here?" — and fusing them would mean
+	// a future change to one silently moving the other.
+	//
+	// MUST equal the device's maxGapMs in mobile/src/stops/detect.ts. It joins
+	// the four gates ADR-012 requires to match by construction; a rule applied
+	// to one side only manufactures disagreement that measures nothing.
+	StopMaxGap time.Duration
+
 	// MatchMaxTimeDelta / MatchMaxDistance: how far apart a client-reported and
 	// a server-derived stop may be while still being considered the same event.
 	MatchMaxTimeDelta time.Duration
@@ -88,6 +111,7 @@ func DefaultConfig() Config {
 		StopRadiusM:       50,
 		StopMinDuration:   120 * time.Second,
 		TripGapDuration:   10 * time.Minute,
+		StopMaxGap:        10 * time.Minute,
 		MatchMaxTimeDelta: 120 * time.Second,
 		MatchMaxDistance:  100,
 		StillSpeedMps:     1,
@@ -184,7 +208,18 @@ func detectStops(vehicleID uuid.UUID, samples []store.Sample, cfg Config) []stor
 
 		anchor := samples[i]
 		j := i + 1
-		for j < len(samples) && distanceM(anchor.Lat, anchor.Lon, samples[j].Lat, samples[j].Lon) <= cfg.StopRadiusM {
+
+		// Two tests, not one. Distance says the vehicle is still in the same
+		// place; the gap test says we are still being told so. Without the
+		// second, a silence between two usable samples inside the radius was
+		// absorbed into the dwell — a device quiet for 207.9 h came back 3 m
+		// from its anchor and the whole fortnight became one stop. The gap is
+		// measured between consecutive *usable* samples because that is the
+		// stream clustering reads: a fix too imprecise to place inside a 50 m
+		// radius is not evidence the vehicle is still there either. ADR-013.
+		for j < len(samples) &&
+			samples[j].RecordedAt.Sub(samples[j-1].RecordedAt) <= cfg.StopMaxGap &&
+			distanceM(anchor.Lat, anchor.Lon, samples[j].Lat, samples[j].Lon) <= cfg.StopRadiusM {
 			j++
 		}
 

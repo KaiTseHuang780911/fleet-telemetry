@@ -39,7 +39,7 @@ being questioned in a job interview.
 /web             Vite + React + TypeScript dashboard
 /sim             Vehicle telemetry simulator (Go)
 /internal/wire   Telemetry wire format, shared by /api and /sim
-/scripts         Database setup and reset SQL
+/scripts         Database setup/reset SQL, and the dependency-free env launcher
 /docs/adr        Architecture decision records
 /.claude/agents  The subagent team that implements a slice — read its README first
 ```
@@ -233,7 +233,7 @@ threshold, so a static import here would **not** trip the notice that catches Ma
 The grep is the check.
 
 The mobile app is at `/mobile`: Expo SDK 57, RN 0.86, TypeScript strict plus
-`noUncheckedIndexedAccess`. **241 unit tests across 16 files.** Slice 1 is the durable
+`noUncheckedIndexedAccess`. **252 unit tests across 16 files.** Slice 1 is the durable
 offline outbox, 2 is background location through a foreground service, 2c is on-device
 arrival detection, 2e is the route map.
 
@@ -242,7 +242,8 @@ ADRs 001-004 cover the server; **005** the mobile outbox and its delivery guaran
 build; **007** client-side arrival detection; **008** the battery measurements behind 2d;
 **009** how the dashboard reads the system; **012** why both stop detectors share their
 input gates, and the +20.3 s bias that proved they must — read it before changing a
-threshold on either side.
+threshold on either side; **013** why a stop is evidence of presence rather than an
+absence of departure; **019** why simulated data lives in its own database.
 
 **Web notes (`/web`), read before touching it:**
 - **URLs in `src/` must stay relative** (`/api/v1/...`). The Vite proxy in
@@ -311,8 +312,72 @@ threshold on either side.
   mtime, and verify build-affecting changes in the *packaged* manifest or in bytecode
   (`javap -c`), not in the source file.
 
-**Next: phase 6**, on a branch, starting with ADR-013. 2f is deferred and 3e landed
-2026-12-10, so phases 1-4 are closed.
+**Phase 6 is in progress** on branch `phase-6-evidence-rules`. ADR-013 is written, the
+demo-data isolation it depends on (ADR-019) is built, and the gap rule — points 1, 2, 3
+and 5 — is implemented on **both** detectors. Point 4, the abandon horizon, was **cut**
+after a second review found it could never fire; it moves to a sweep designed with
+ADR-014's 8 h backstop, because closing an abandoned stop is an `UPDATE` to an old row
+while derivation is a `REPLACE` of a window. The open-stops-forever gap stays open.
+2f is deferred and 3e landed 2026-12-10, so phases 1, 2 and 4 are closed. Phase 3 remains
+partial and **phase 5 is deliberately after phase 10** — the order is 6, 7, 8, 9, 10, 5, 11.
+
+**Demo data lives in `fleet_demo` and the simulator cannot write anywhere else.**
+Decided 2026-12-11, ADR-019. `fleet` holds six weeks of real GPS and every number this
+project quotes is a measurement of it; a simulated reading is indistinguishable from a
+real one once stored, because `vehicles` has no synthetic column and the simulator emits a
+plausible `accuracy_m` — so it would not even have the accidental tell (`accuracy_m IS
+NULL`) that made the 1,500 stray debug rows removable on 2026-10-31.
+
+Two live traps were removed in the process. **`npm run dev` was `run-p dev:api dev:sim`**,
+so the most obvious command in the repo started the simulator against the real database;
+it is now just `dev:api`, with `dev:all` for API + dashboard. And **`SIM_API_URL`
+defaulted to 8080**, the real API; the compiled-in default is now 8090.
+
+The guard is mechanical, not documentary: `GET /healthz` reports the database it serves,
+and the simulator preflights it against `SIM_ALLOW_DATABASE` (default `fleet_demo`),
+failing closed on a mismatch, a missing field, a non-200, a non-JSON body or an
+unreachable API. Proven against the real binary 2026-12-11, both refusal paths. The
+escape hatch `SIM_ALLOW_DATABASE=fleet` exists, logs loudly, and is never right.
+
+```powershell
+npm run db:setup      # creates fleet_demo too — needs the postgres superuser password
+npm run demo:migrate  # then
+npm run demo:api      # :8090 against fleet_demo
+npm run demo:sim      # refuses any other database
+npm run demo:reset    # drops and recreates fleet_demo only
+```
+
+**Run end to end for the first time on 2026-12-15**, because `fleet_demo` did not exist
+until that day. It works, and one real defect fell out of it: **`DERIVE_LOOKBACK_MS` must
+stay larger than `SIM_BACKFILL_MS`.** The simulator starts its clock 48 h in the past and
+runs forward, so a 24 h lookback never overlaps the data — derivation ran on schedule,
+reported no error, and wrote **zero trips and zero derived stops**. The same positions at
+a wider lookback derived normally, so the data was always fine and only the window was
+wrong. `.env.demo.example` now ships 3 days and says why. It fails *silently* because
+`RunPeriodically` logs a pass only when `sum.Vehicles > 0` — correct for the idle case,
+and it makes an unreachable window indistinguishable from an idle system. **Check for
+`derivation pass` lines in the API log before believing the demo is working.** This is the
+demo-stack instance of the lookback-expiry trap recorded above for the real stack.
+
+The guard's *happy* path is proven now too, not only its refusals, and a third refusal
+branch was exercised: pointed at the **Vite dev server** the simulator aborts with
+"preflight response is not JSON" — the Metro-on-8081 scenario `.env.demo.example` warns
+about, reproduced. Counts from these runs are deliberately not quoted anywhere: they are
+simulated.
+
+Demo settings live in `.env.demo` (copy `.env.demo.example`), loaded by
+`scripts/with-env.mjs` — twenty lines of Node rather than a `cross-env` dependency,
+because npm scripts have no portable way to set an environment variable and this repo
+develops on Windows and runs CI on Linux.
+
+**Synthetic data may exercise code; it may not produce a published number.** Load paths,
+the never-yet-true `truncated` flag, the outbox drop path and phase 6's gap scenarios are
+all fair game. Anything quoted in CLAUDE.md, the README or an interview comes from
+`fleet`. Separate databases are what keep that line enforceable rather than remembered.
+
+⚠️ **`npm run db:reset` still drops `fleet` with no confirmation**, one keystroke from
+`db:setup`. Left alone rather than changed quietly, but it is now the sharpest edge in the
+repo. `demo:reset` is a separate file naming exactly one database for that reason.
 
 **Maps (slice 2e).** The route screen uses `expo-maps` (Google Maps, Android). The key is
 read from `GOOGLE_MAPS_API_KEY` in `mobile/.env` by `app.config.js` and never committed;
@@ -355,11 +420,27 @@ empty queue. Release SHA-1 is
 - *Slice 2, sustained.* A 45-minute drive produced 101 real fixes (7.5-352 m accuracy, up to
   19.6 m/s) through the background task and the offline queue, plus three on-device stops of
   6m18s, 2m36s and 12m32s. Four days of tracking since: **3,200+ positions, 30 client stops**.
-- *Slice 2c, reconciled.* Over all history (2026-09-16 to 11-01, 9,622 positions), re-derived
-  **2026-11-12** after ADR-012 equalised the two detectors' input gates: **75 matched pairs,
-  mean |Δt| 5.3 s and 1.2 m**, with **71 of the 75 identical in both time and place**, and
-  **11 client-only / 3 derived-only** out of 86 client and 78 derived stops.
-  Supersedes the **68 pairs / 21.4 s / 18.4 m / 18 client-only / 23 derived-only** of
+- *Slice 2c, reconciled.* Re-derived **2026-12-12** over all history, after ADR-013's gap
+  rule landed on the server: **79 matched pairs, mean |Δt| 5.5 s and 1.6 m**, median |Δt|
+  **0 s**, with **74 of the 79 identical in both time and place**, and **17 client-only /
+  41 derived-only** out of 96 client and 120 derived stops. The four outliers are still
+  69–120 s and still all in one direction — the unfixed `foldFix` mechanism below.
+  **`derived_only` rising from 3 to 41 is the gap rule working, not a regression**, and it
+  is the number here most likely to be misread. The server can be recomputed and the device
+  cannot: re-derivation rewrote every derived stop under the new rule, while the client's
+  historical rows are frozen as the old detector recorded them — so the server now reports
+  short evidenced stops where the device still holds one long absorbed one. The sharpest
+  case: the derived stop arriving 2026-10-20 15:44:44 was **232.6 h** and is now
+  **4.7 min**, followed by nothing at all across the 207.9 h silence, while the client's
+  232.6 h row for that same arrival is untouched. **Every derived stop over 24 h is gone** —
+  380.4 h, 232.6 h and 42.5 h all split — while the three client stops over 24 h remain, to
+  age out rather than be repaired. Expect the two sides to re-converge for data recorded
+  after 2026-12-12, the first day the phone ran the gap rule too.
+  Supersedes **75 matched pairs, mean |Δt| 5.3 s and 1.2 m, 71 of 75 identical, 11
+  client-only / 3 derived-only** out of 86 client and 78 derived stops, re-derived
+  2026-11-12 after ADR-012 equalised the two detectors' input gates over the same 9,622
+  positions (2026-09-16 to 11-01). That in turn superseded the
+  **68 pairs / 21.4 s / 18.4 m / 18 client-only / 23 derived-only** of
   2026-11-05, which was correct for the code then running. That measurement is what exposed
   the bias ADR-012 fixed, so the improvement is a change of *code*, not of data — the same
   9,622 positions produce both. Before that, a 53-pair / 19.8 s / 19.9 m figure of
@@ -416,13 +497,23 @@ Start-Process bin\api.exe -WorkingDirectory E:\Claude\fleet-telemetry
 `-WorkingDirectory` matters: `main.go` loads `.env` from the **current directory**, so a
 process started elsewhere silently runs on defaults — no `DERIVE_INTERVAL_MS`, no derivation
 loop, and nothing in the log to say so. Real env vars win over `.env`, which is how a one-off
-full re-derivation is driven: `DERIVE_LOOKBACK_MS=5184000000 ./bin/api.exe derive` (60 days,
-~120 ms). The in-process loop only ever looks back 24 h, so it will **not** touch historical
+full re-derivation is driven: `DERIVE_LOOKBACK_MS=7776000000 ./bin/api.exe derive` (90 days,
+~85 ms). The in-process loop only ever looks back 24 h, so it will **not** touch historical
 data however long it runs.
+
+⚠️ **The lookback is relative to now, so "full" has an expiry date.** This read 60 days
+(`5184000000`) until 2026-12-12, which was correct when written on 2026-11-12 — 60 days then
+reached past the first position on 2026-09-16. It no longer does, and nothing says so: the
+run succeeds, logs a cheerful summary, and silently leaves the oldest weeks on whatever the
+previous detector produced. Caught on 2026-12-12 only because the 60-day pass reported
+`from=2026-10-13` and the 380.4 h stop it was meant to split arrived 09-20. **Check the
+`from=` in the log against the oldest position before believing a re-derivation was full.**
 
 **Known gaps, deliberately not hidden:**
 - Detection thresholds in the derivation pass are untuned guesses — but no longer *different*
-  guesses from the device's. All four match by construction since ADR-012; keep them that way.
+  guesses from the device's. **All five** match by construction — four since ADR-012, plus
+  `StopMaxGap`/`maxGapMs` since ADR-013 — and keeping them that way is not optional: a rule
+  applied to one detector only manufactures disagreement that measures nothing.
 - Derivation truncates trips straddling the window's start edge.
 - **Trips still read the unfiltered position stream**, so a 373 m fix contributes to a trip's
   distance even though it cannot anchor a stop. Deliberate — changing it would move every
@@ -433,21 +524,22 @@ data however long it runs.
   Because an open stop overlaps every later window, it comes back from *every* query. Real,
   visible in production data, unhandled — and now visible on the reconciliation screen,
   which renders an open stop's running duration at full size rather than hiding it.
-  Measured against live data **2026-11-12**, after the ADR-012 re-derivation: **three**
-  stops are open, still not one.
+  Measured against live data **2026-12-12**, after the ADR-013 re-derivation: **three**
+  stops are open, still not one — but only *one* of them is this defect.
 
-  | source | arrived | open for |
-  |---|---|---|
-  | client | 2026-09-20 20:27:06 -07:00 | 53d |
-  | client | 2026-10-31 21:14:11 -07:00 | 12d |
-  | derived | 2026-10-31 21:14:11 -07:00 | 12d |
+  | source | arrived | open for | what it is |
+  |---|---|---|---|
+  | client | 2026-09-20 20:27:06 -07:00 | 82d | the defect |
+  | client | 2026-12-11 20:07:50 -07:00 | hours | the vehicle is genuinely parked |
+  | derived | 2026-12-11 20:07:50 -07:00 | hours | same, and pairs at 0 s / 0 m |
 
-  The derived row was at **21:19:14** before ADR-012 and is now identical to the client's
-  to the millisecond, so those two pair at 0 s / 0 m. The 09-20 client stop is matched to a
-  derived stop that has *closed*: the server says the vehicle left, the device never noticed,
-  which is this gap in one row. Earlier versions of this entry claimed one *derived* row open
-  since **2026-09-17 14:47:07** (it closed 09-18 14:16:44 on both sides). That makes four
-  successive corrections here. **Re-read it from the API before quoting it**; the
+  Note the gap rule did **not** close the 09-20 client row and could not: that stop was
+  recorded on the device under the old detector, and nothing re-derives client stops. It is
+  matched to a derived stop that has *closed* — the server says the vehicle left, the
+  device never noticed — which is this gap in one row. The 2026-10-31 pair that stood here
+  on 2026-11-12 has since closed on both sides (the client row at 195.4 h). Earlier versions
+  claimed one *derived* row open since **2026-09-17 14:47:07** (it closed 09-18 14:16:44 on
+  both sides). That makes five successive corrections here. **Re-read it from the API before quoting it**; the
   reconciliation screen shows the current answer.
 - **A long silence that ends where it began absorbs the gap into the stop.** `foldFix`
   already closes a stop at the last fix seen *inside* the radius rather than at the
@@ -456,8 +548,12 @@ data however long it runs.
   **232h 38m**, arrived 10-20 15:44:44, no fixes at all for 207.9 h, next fix 3 m from the
   anchor — inside the radius, so `lastInsideAt` advanced across the whole gap — then a fix
   at 58 m closed it at 10-30 08:22:48. The fix is a staleness rule on the input side, not
-  on departure. Wants ADR-009, and the server's derivation needs the same rule or the two
-  sides disagree by construction.
+  on departure, and the server's derivation needs the same rule or the two sides disagree
+  by construction. **Addressed by ADR-013's gap rule** (`StopMaxGap` / `maxGapMs`, 10 min),
+  implemented on both detectors on `phase-6-evidence-rules` and shipped to the device
+  2026-12-12 — **not yet merged**. Two caveats: the device cannot retroactively repair
+  stops it has already recorded, so the 232 h row stays until it ages out, and the derived
+  side only changes once derivation is re-run over the affected window.
 - **Readings from the debug Record buttons bypass the detector.** `detectStops` is called
   only from `src/location/task.ts`; `record()` enqueues straight to the outbox. Synthetic
   readings therefore reach Postgres without updating detector state, and the server derives
@@ -475,8 +571,10 @@ data however long it runs.
   because every API replica running derivation duplicates the work, and no external
   scheduler exists yet. Before 2026-11-05 this was unset everywhere, which is how
   reconciliation fell six weeks behind without anything looking wrong. See ADR-009.
-- Detection thresholds (**120 s** dwell, 50 m radius, 1 m/s still-speed, 50 m accuracy)
-  remain guesses — but all four now match on both sides, and the delta finally measures
+- Detection thresholds (**120 s** dwell, 50 m radius, 1 m/s still-speed, 50 m accuracy,
+  **10 min max gap**) remain guesses — but all five now match on both sides (the gap is
+  ADR-013's, and `TestDefaultConfigSharesFiveGatesWithTheDevice` pins the set), and the
+  delta finally measures
   detector disagreement rather than a filtering mismatch. **The +20.3 s bias is fixed; see
   ADR-012.** It was never a threshold: both detectors report arrival as the anchor sample's
   own timestamp, so they should have agreed exactly, and the server was anchoring on
@@ -494,9 +592,20 @@ data however long it runs.
   It now carries a Δt histogram, an **Exact agreement** card and a **Median |Δt|** card, and
   the copy says outliers rather than thresholds. The means stay, because the contrast between
   a mean of 5.3 s and a median of 0 s is the point.
-- **Seven client-only stops are unmatchable legacy.** They were recorded on-device under the
-  old 90 s dwell threshold, below the server's 120 s, so nothing can pair them. Raising the
-  device to 120 s only stops *new* ones; these age out rather than being deleted.
+- **Unmatchable client-only stops kept being *created* until 2026-12-12, and this entry
+  used to deny it.** They are recorded on-device under a 90 s dwell, below the server's
+  120 s, so nothing can pair them. ADR-012 raised the device to 120 s on 2026-11-12 — **in
+  the source only**. The phone went on running the 2026-10-28 APK, so for a month the
+  device kept manufacturing stops the server is structurally unable to match: two on
+  2026-12-11 alone, of **102 s and 110 s**, both arithmetically impossible under a 120 s
+  threshold. Found by querying `/v1/vehicles/{id}/stops` on 2026-12-12 rather than by
+  reading the code, which said the right thing throughout. The APK was rebuilt and
+  installed that day with ADR-012's device half and ADR-013's gap rule; verified in the
+  Hermes bundle, where int32 `120000` appears and `90000` does not. Existing unmatchable
+  stops age out rather than being deleted. **An ADR that changes `mobile/` is not in
+  effect until an APK ships** — the recurring failure mode above, disguised as a
+  measurement claim, and the first instance where the stale artifact was corrupting the
+  data rather than just the demo.
 - The dashboard's vehicle screen is reachable only through a fleet-board link. There is no
   vehicle switcher on the screen itself, so changing vehicle means going back to the board.
   Harmless with one vehicle; the first thing to notice with ten.

@@ -12,8 +12,19 @@ import (
 // dependency health means a slow database gets the process killed and
 // restarted, which does nothing for the database and drops whatever the ingest
 // writer was holding.
+// It also names the database this process is serving. That is not diagnostics
+// decoration: it is the only way a writer can tell the demo corpus from the
+// real one before it posts, and the simulator refuses to start without it. See
+// docs/adr/019-demo-data-isolation.md.
+//
+// The key is always present, empty when unknown, so a client distinguishes "an
+// API too old to answer" from "an API serving fleet_demo" — both of which must
+// fail closed, but only one of which is worth a different error message.
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	writeJSON(w, http.StatusOK, map[string]string{
+		"status":   "ok",
+		"database": s.databaseName,
+	})
 }
 
 // handleReadyz is readiness: can this process actually serve traffic right now?

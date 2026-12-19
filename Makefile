@@ -4,12 +4,15 @@
 # by default; npm is, and Node is a dependency of the web and mobile workspaces
 # regardless. See "Deviations from the brief" in the README.
 
-.PHONY: dev api sim web build test lint fmt db-setup db-migrate db-reset psql
+.PHONY: dev all api sim web demo build test lint fmt db-setup db-migrate db-reset psql
 
 dev:        ; npm run dev
+all:        ; npm run dev:all
 api:        ; npm run dev:api
-sim:        ; npm run dev:sim
 web:        ; npm run dev:web
+# The simulator only ever runs against fleet_demo. See docs/adr/019.
+demo:       ; npm run demo:api
+sim:        ; npm run demo:sim
 build:      ; npm run build
 test:       ; npm test
 lint:       ; npm run lint

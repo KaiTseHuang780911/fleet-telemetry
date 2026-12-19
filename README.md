@@ -146,10 +146,26 @@ cd fleet-telemetry
 cp .env.example .env      # adjust if your Postgres differs
 npm install
 
-npm run db:setup          # creates the `fleet` role and both databases
+npm run db:setup          # creates the `fleet` role and four databases
 npm run db:migrate
-npm run dev               # API + simulator
+npm run dev               # the API
+npm run dev:web           # the dashboard, in a second terminal
 ```
+
+Note `npm run dev` does **not** start the simulator. Simulated readings cannot be
+distinguished from real ones once stored, so they live in a separate `fleet_demo`
+database and the simulator refuses to write anywhere else — it reads `GET /healthz`,
+compares the database the API reports against `SIM_ALLOW_DATABASE`, and aborts on any
+mismatch. To use it:
+
+```bash
+cp .env.demo.example .env.demo
+npm run demo:migrate
+npm run demo:api          # :8090 against fleet_demo
+npm run demo:sim          # in a second terminal
+```
+
+See [ADR-019](docs/adr/019-demo-data-isolation.md).
 
 ## API
 
@@ -190,8 +206,11 @@ serialises to `null` — a distinction the TypeScript encodes and no type checke
 
 | Command | Does |
 |---|---|
-| `npm run dev` | API and simulator together |
-| `npm run dev:api` / `dev:sim` / `dev:web` | One at a time |
+| `npm run dev` | The API alone. Deliberately **not** the simulator — see ADR-019 |
+| `npm run dev:all` | API and dashboard together |
+| `npm run dev:api` / `dev:web` | One at a time |
+| `npm run demo:api` / `demo:sim` / `demo:migrate` / `demo:derive` | The demo stack on :8090 against `fleet_demo` |
+| `npm run demo:reset` | Drop and recreate `fleet_demo` only — destructive, and names exactly one database |
 | `npm run build` | Build both Go binaries into `bin/` |
 | `npm run derive` | Recompute trips, stops, and reconciliation over the lookback window |
 | `npm test` | Go tests, the mobile unit suite **and** the web unit suite. Store integration tests skip unless `TEST_DATABASE_URL` is set |
@@ -203,7 +222,7 @@ serialises to `null` — a distinction the TypeScript encodes and no type checke
 | `npm run mobile:start` / `mobile:android` | Metro, and a debug build onto a device |
 | `npm run db:setup` | Create role and databases (idempotent) |
 | `npm run db:migrate` / `db:migrate:status` / `db:migrate:down` | Migrations |
-| `npm run db:reset` | Drop and recreate both databases — destructive |
+| `npm run db:reset` | Drop and recreate `fleet` and `fleet_test` — destructive, and takes the real corpus with it |
 | `npm run db:psql` | psql shell as the app user |
 
 A `Makefile` wraps these so `make dev` works too.
