@@ -197,11 +197,36 @@ func TestResponseJSONKeys(t *testing.T) {
 		{
 			name: "IngestResponse (POST /v1/telemetry)",
 			value: wire.IngestResponse{
-				Accepted: 100, AcceptedStops: 2,
-				Rejected:      []wire.Rejection{{ID: uuid.New().String(), Reason: "stale"}},
-				RejectedStops: []wire.Rejection{{ID: uuid.New().String(), Reason: "stale"}},
+				Accepted: 100, AcceptedStops: 2, AcceptedStatus: 1,
+				Rejected:       []wire.Rejection{{ID: uuid.New().String(), Reason: "stale"}},
+				RejectedStops:  []wire.Rejection{{ID: uuid.New().String(), Reason: "stale"}},
+				RejectedStatus: []wire.Rejection{{ID: uuid.New().String(), Reason: "stale"}},
 			},
-			want: []string{"accepted", "accepted_stops", "rejected", "rejected_stops"},
+			want: []string{
+				"accepted", "accepted_status", "accepted_stops",
+				"rejected", "rejected_status", "rejected_stops",
+			},
+		},
+		{
+			// Every pointer here is deliberately without omitempty, so the key
+			// set does not change between a worker who has declared a status
+			// and one who never has. The zero-value case below is the half
+			// that matters.
+			name: "WorkerStatusResponse (GET /v1/vehicles/{id}/status)",
+			value: WorkerStatusResponse{
+				VehicleID:    uuid.New(),
+				Current:      &CurrentWorkerStatus{Status: "working", Lat: ptr(49.28), Lon: ptr(-123.12)},
+				QueueDepth:   ptr(0),
+				QueueDepthAt: ptr(time.Now()),
+			},
+			want: []string{"current", "queue_depth", "queue_depth_at", "vehicle_id"},
+		},
+		{
+			name:  "CurrentWorkerStatus (nested in the above)",
+			value: CurrentWorkerStatus{Status: "working", Lat: ptr(49.28), Lon: ptr(-123.12)},
+			want: []string{
+				"lag_seconds", "lat", "lon", "received_at", "recorded_at", "status",
+			},
 		},
 		{
 			name:  "Rejection",
@@ -276,10 +301,29 @@ func TestOptionalKeysVanishWhenEmpty(t *testing.T) {
 			optional: nil,
 		},
 		{
-			name:     "IngestResponse drops both rejection lists when nothing was rejected",
+			name:     "IngestResponse drops every rejection list when nothing was rejected",
 			value:    wire.IngestResponse{},
-			want:     []string{"accepted", "accepted_stops"},
-			optional: []string{"rejected", "rejected_stops"},
+			want:     []string{"accepted", "accepted_status", "accepted_stops"},
+			optional: []string{"rejected", "rejected_status", "rejected_stops"},
+		},
+		{
+			// The point of the whole endpoint's shape. A vehicle that exists
+			// and has never declared a status answers 200 with current: null,
+			// and a consumer has to be able to see that key to ask the
+			// question. An omitempty here would make "never declared" and "the
+			// server is older than this field" the same wire bytes.
+			name:     "WorkerStatusResponse keeps current and the queue depth as null",
+			value:    WorkerStatusResponse{},
+			want:     []string{"current", "queue_depth", "queue_depth_at", "vehicle_id"},
+			optional: nil,
+		},
+		{
+			name:  "CurrentWorkerStatus keeps lat and lon as null when the device had no fix",
+			value: CurrentWorkerStatus{},
+			want: []string{
+				"lag_seconds", "lat", "lon", "received_at", "recorded_at", "status",
+			},
+			optional: nil,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -199,12 +199,12 @@ func TestBatchValidate(t *testing.T) {
 		{
 			name:    "no readings and no stop events",
 			batch:   Batch{DeviceID: "device-1", Readings: []Reading{}},
-			wantErr: "must contain readings or stop_events",
+			wantErr: "must contain readings, stop_events or status_events",
 		},
 		{
 			name:    "nothing at all",
 			batch:   Batch{DeviceID: "device-1"},
-			wantErr: "must contain readings or stop_events",
+			wantErr: "must contain readings, stop_events or status_events",
 		},
 		{
 			// A device with only a departure to report should not have to

@@ -170,6 +170,60 @@ export interface ReconciliationDetail {
   truncated: boolean;
 }
 
+/**
+ * What a worker says they are doing.
+ *
+ * 'privacy' is a status rather than a parallel flag because a worker in privacy
+ * mode is not working, and a boolean alongside the others would admit
+ * "working AND private", which is not a thing. The cost is that "is this worker
+ * off shift" has to ask for both 'off_shift' and 'privacy'. See ADR-014.
+ */
+export type WorkerStatusValue = 'working' | 'on_break' | 'off_shift' | 'privacy';
+
+/** The newest status a worker declared. */
+export interface CurrentWorkerStatus {
+  status: WorkerStatusValue;
+  /** The worker's own device clock when they pressed the button. */
+  recorded_at: Timestamp;
+  /** Ours, when it reached the server. */
+  received_at: Timestamp;
+  /**
+   * received_at - recorded_at: how long this claim took to arrive.
+   *
+   * Large for two very different reasons -- a device offline for six hours, and
+   * a device whose clock is six hours slow -- and a single event cannot tell
+   * them apart. Shown because the shape across many events can.
+   */
+  lag_seconds: number;
+  /** null when the device had no fix when the button was pressed. */
+  lat: number | null;
+  lon: number | null;
+}
+
+/**
+ * GET /v1/vehicles/{id}/status
+ *
+ * Note that `current` is `| null`, not optional. The server sends the key with
+ * a null value for a vehicle that exists and has never declared a status --
+ * which is every vehicle recorded before phase 7 -- so a client can tell
+ * "never declared" from "this server predates the field". A 404 means there is
+ * no such vehicle, which is a different answer again.
+ */
+export interface WorkerStatusResponse {
+  vehicle_id: UUID;
+  current: CurrentWorkerStatus | null;
+  /**
+   * How many items the device still held when it last sent a batch, and when
+   * that was true. Both null for a device that has never reported it.
+   *
+   * Read them together or not at all: a depth of 0 from this morning does not
+   * mean the queue is empty now. A timesheet read from an offline-first system
+   * is provisional, and this is what makes that legible rather than hidden.
+   */
+  queue_depth: number | null;
+  queue_depth_at: Timestamp | null;
+}
+
 /** The body of any 4xx or 5xx from this API. */
 export interface ErrorBody {
   error: string;

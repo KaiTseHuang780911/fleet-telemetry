@@ -30,8 +30,20 @@ type fakeStore struct {
 	vehicleErr error
 	pingErr    error
 	stopsErr   error
+	statusErr  error
+	syncErr    error
 
-	insertedStops []store.StopEvent
+	insertedStops  []store.StopEvent
+	insertedStatus []store.WorkerStatusEvent
+
+	// syncDepth is set by RecordDeviceSyncState. The zero value is a real
+	// depth -- 0 is exactly what a drained queue reports -- so syncCalls is
+	// what separates "never called" from "called with 0".
+	syncDepth int
+	syncCalls int
+
+	snapshot store.WorkerStatusSnapshot
+	snapErr  error
 }
 
 func (f *fakeStore) Ping(context.Context) error { return f.pingErr }
@@ -83,6 +95,27 @@ func (f *fakeStore) DetailReconciliation(context.Context, time.Time, time.Time, 
 
 func (f *fakeStore) LatestPerVehicle(context.Context) ([]store.FleetVehicle, error) {
 	return nil, nil
+}
+
+func (f *fakeStore) InsertWorkerStatusEvents(_ context.Context, events []store.WorkerStatusEvent) (int, error) {
+	if f.statusErr != nil {
+		return 0, f.statusErr
+	}
+	f.insertedStatus = append(f.insertedStatus, events...)
+	return len(events), nil
+}
+
+func (f *fakeStore) RecordDeviceSyncState(_ context.Context, _ uuid.UUID, depth int, _ time.Time) error {
+	f.syncCalls++
+	f.syncDepth = depth
+	return f.syncErr
+}
+
+func (f *fakeStore) WorkerStatusFor(_ context.Context, _ uuid.UUID) (store.WorkerStatusSnapshot, error) {
+	if f.snapErr != nil {
+		return store.WorkerStatusSnapshot{}, f.snapErr
+	}
+	return f.snapshot, nil
 }
 
 type fakeWriter struct {
@@ -281,13 +314,13 @@ func TestTelemetryRejectsMalformedRequests(t *testing.T) {
 			name:       "empty readings array",
 			body:       `{"device_id":"dev-1","readings":[]}`,
 			wantStatus: http.StatusBadRequest,
-			wantErr:    "must contain readings or stop_events",
+			wantErr:    "must contain readings, stop_events or status_events",
 		},
 		{
 			name:       "readings omitted entirely",
 			body:       `{"device_id":"dev-1"}`,
 			wantStatus: http.StatusBadRequest,
-			wantErr:    "must contain readings or stop_events",
+			wantErr:    "must contain readings, stop_events or status_events",
 		},
 	}
 
