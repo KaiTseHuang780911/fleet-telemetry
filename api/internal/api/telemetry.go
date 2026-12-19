@@ -117,14 +117,106 @@ func (s *Server) handleTelemetry(w http.ResponseWriter, r *http.Request) {
 		return // storeStopEvents already wrote the error response
 	}
 
+	acceptedStatus, rejectedStatus := s.storeStatusEvents(ctx, w, batch, vehicleID, receivedAt)
+	if acceptedStatus < 0 {
+		return // storeStatusEvents already wrote the error response
+	}
+
+	s.recordSyncState(ctx, batch, vehicleID, receivedAt)
+
 	// 202, not 200: the readings are queued, not yet durably written. Claiming
 	// otherwise would be a lie the client acts on by deleting its only copy.
 	writeJSON(w, http.StatusAccepted, wire.IngestResponse{
-		Accepted:      len(positions),
-		AcceptedStops: acceptedStops,
-		Rejected:      rejected,
-		RejectedStops: rejectedStops,
+		Accepted:       len(positions),
+		AcceptedStops:  acceptedStops,
+		AcceptedStatus: acceptedStatus,
+		Rejected:       rejected,
+		RejectedStops:  rejectedStops,
+		RejectedStatus: rejectedStatus,
 	})
+}
+
+// storeStatusEvents validates and writes the worker status transitions in a
+// batch.
+//
+// Written synchronously, like stop events and for the same reason: a worker
+// presses these buttons a handful of times a day, so there is nothing to batch,
+// and writing inline means the 202 genuinely means "stored" for this part of
+// the payload. That matters more here than it does for positions -- this is the
+// half of the payload a timesheet is built from.
+//
+// Returns -1 if it has already written an error response.
+func (s *Server) storeStatusEvents(
+	ctx context.Context,
+	w http.ResponseWriter,
+	batch wire.Batch,
+	vehicleID uuid.UUID,
+	receivedAt time.Time,
+) (int, []wire.Rejection) {
+	if len(batch.StatusEvents) == 0 {
+		return 0, nil
+	}
+
+	events := make([]store.WorkerStatusEvent, 0, len(batch.StatusEvents))
+	var rejected []wire.Rejection
+
+	for _, se := range batch.StatusEvents {
+		if err := se.Validate(receivedAt); err != nil {
+			rejected = append(rejected, wire.Rejection{
+				ID:     se.EventID.String(),
+				Reason: err.Error(),
+			})
+			continue
+		}
+		events = append(events, store.WorkerStatusEvent{
+			ID:         se.EventID,
+			VehicleID:  vehicleID,
+			Status:     se.Status,
+			RecordedAt: se.RecordedAt.UTC(),
+			ReceivedAt: receivedAt,
+			Lat:        se.Lat,
+			Lon:        se.Lon,
+		})
+	}
+
+	if len(events) == 0 {
+		return 0, rejected
+	}
+
+	inserted, err := s.store.InsertWorkerStatusEvents(ctx, events)
+	if err != nil {
+		s.logger.Error("store worker status events", "device_id", batch.DeviceID, "err", err)
+		writeError(w, http.StatusInternalServerError, "could not store status events")
+		return -1, nil
+	}
+	if dupes := len(events) - inserted; dupes > 0 {
+		s.logger.Debug("worker status events already present",
+			"device_id", batch.DeviceID, "duplicates", dupes)
+	}
+	return len(events), rejected
+}
+
+// recordSyncState stores how much the device still had queued.
+//
+// Deliberately does not fail the request. The batch is already accepted and
+// durable by this point, and a device that cannot write its queue depth must
+// not be told to resend data the server has taken -- that would turn a
+// cosmetic write into data loss on a client that trusts the error. Logged
+// instead, which is the honest trade: a stale depth makes a timesheet look more
+// provisional than it is, and that errs the safe way.
+func (s *Server) recordSyncState(
+	ctx context.Context,
+	batch wire.Batch,
+	vehicleID uuid.UUID,
+	receivedAt time.Time,
+) {
+	if batch.QueueDepth == nil {
+		return
+	}
+	if err := s.store.RecordDeviceSyncState(ctx, vehicleID, *batch.QueueDepth, receivedAt); err != nil {
+		s.logger.Warn("record device sync state",
+			"device_id", batch.DeviceID, "depth", *batch.QueueDepth, "err", err)
+	}
 }
 
 // storeStopEvents validates and writes the device-reported stops in a batch.

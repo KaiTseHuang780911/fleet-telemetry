@@ -32,6 +32,9 @@ type Store interface {
 	ListActiveDays(ctx context.Context, vehicleID uuid.UUID, tz string, limit int) ([]store.ActiveDay, error)
 	VehicleIDForDevice(ctx context.Context, externalID string) (uuid.UUID, error)
 	InsertClientStopEvents(ctx context.Context, events []store.StopEvent) (int, error)
+	InsertWorkerStatusEvents(ctx context.Context, events []store.WorkerStatusEvent) (int, error)
+	RecordDeviceSyncState(ctx context.Context, vehicleID uuid.UUID, depth int, at time.Time) error
+	WorkerStatusFor(ctx context.Context, vehicleID uuid.UUID) (store.WorkerStatusSnapshot, error)
 	SummariseReconciliation(ctx context.Context, from, to time.Time) (store.ReconciliationSummary, error)
 	DetailReconciliation(ctx context.Context, from, to time.Time, limit int) (store.ReconciliationDetail, error)
 	LatestPerVehicle(ctx context.Context) ([]store.FleetVehicle, error)
@@ -106,6 +109,7 @@ func (s *Server) Routes() http.Handler {
 		r.Get("/vehicles/{id}/stops", s.handleVehicleStops)
 		r.Get("/vehicles/{id}/positions", s.handleVehiclePositions)
 		r.Get("/vehicles/{id}/days", s.handleVehicleDays)
+		r.Get("/vehicles/{id}/status", s.handleVehicleStatus)
 		r.Get("/reconciliation", s.handleReconciliation)
 		r.Get("/reconciliation/matches", s.handleReconciliationDetail)
 		r.Get("/fleet/latest", s.handleFleetLatest)
