@@ -50,14 +50,32 @@ const EMPTY_DETAIL: ReconciliationDetail = {
   truncated: false,
 };
 
-/** Renders the screen against stubbed responses, and hands back the fetch spy. */
+/**
+ * Renders the screen against stubbed responses, and hands back the fetch spy.
+ *
+ * `fails` answers 500 for whichever of the two endpoints it names. They fail
+ * independently — the summary is the cards, the detail is the histogram and
+ * the tables — and the screen has to report them in different places.
+ */
 function renderScreen(
   detail: ReconciliationDetail,
   summary: ReconciliationSummary = SUMMARY,
+  fails: { summary?: boolean; detail?: boolean } = {},
 ): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn((input: unknown) => {
     const url = String(input);
-    const body = url.includes('/reconciliation/matches') ? detail : summary;
+    const isDetail = url.includes('/reconciliation/matches');
+
+    if (isDetail ? fails.detail === true : fails.summary === true) {
+      return Promise.resolve(
+        new Response(JSON.stringify({ error: 'reconciliation query timed out' }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+    }
+
+    const body = isDetail ? detail : summary;
     return Promise.resolve(
       new Response(JSON.stringify(body), {
         status: 200,
@@ -274,5 +292,72 @@ describe('Reconciliation', () => {
     renderScreen({ ...EMPTY_DETAIL, matched: [matchedPair('1', 0)] }, { ...SUMMARY, matched: 1 });
 
     expect(await screen.findByRole('heading', { name: /Δt/ })).toBeDefined();
+  });
+
+  it('states no pair count of its own in the explanatory note', async () => {
+    // The note used to read "on the live corpus 71 of 75 pairs sit at exactly
+    // zero and four at 69–120 s". That was measured on 2026-11-12 and was
+    // wrong by 2026-12-21 — 73 of 78, with an outlier at 31 s outside the
+    // stated range. A number baked into prose has no way to go stale loudly,
+    // so the note now describes the mechanism and the cards carry the counts.
+    renderScreen({ ...EMPTY_DETAIL, matched: [matchedPair('1', 0)] }, { ...SUMMARY, matched: 1 });
+
+    await screen.findByText('Mean |Δt|');
+    const text = screenText();
+
+    expect(text).not.toMatch(/\d+ of \d+ pairs/);
+    expect(text).not.toContain('69–120');
+    expect(text).not.toContain('live corpus');
+  });
+});
+
+/**
+ * What the screen shows when the server does not answer.
+ *
+ * The screen degraded quietly rather than wrongly before this — it printed
+ * the message and then rendered nothing, with no way to ask again. What these
+ * pin is that a failure appears where the missing content would have been, so
+ * a lost detail response cannot read as a window with no pairs in it.
+ */
+describe('Reconciliation, when a request fails', () => {
+  it('reports a failed detail query where the tables would be, and keeps the cards', async () => {
+    renderScreen(EMPTY_DETAIL, SUMMARY, { detail: true });
+
+    expect(await screen.findByText(/could not load the pairs behind these numbers/i)).toBeDefined();
+    expect(screen.getByText('reconciliation query timed out')).toBeDefined();
+
+    // The summary arrived, so its cards are real and stay.
+    expect(cardValue('Client stops')).toBe('86');
+
+    // These two are computed from the pairs, which did not arrive.
+    expect(screen.queryByText('Exact agreement')).toBeNull();
+    expect(screen.queryByText('Median |Δt|')).toBeNull();
+
+    // And an empty "no matched pairs in this window" would be a claim about
+    // the window rather than about the request.
+    expect(screen.queryByText(/no matched pairs in this window/i)).toBeNull();
+    expect(screen.queryByRole('heading', { name: /^Matched/ })).toBeNull();
+  });
+
+  it('reports a failed summary query without the cards', async () => {
+    renderScreen(EMPTY_DETAIL, SUMMARY, { summary: true });
+
+    expect(await screen.findByText(/could not load the agreement summary/i)).toBeDefined();
+    expect(screen.queryByText('Client stops')).toBeNull();
+  });
+
+  it('refetches when Try again is pressed', async () => {
+    const fetchMock = renderScreen(EMPTY_DETAIL, SUMMARY, { detail: true });
+
+    const retry = await screen.findByRole('button', { name: /try again/i });
+    const matches = (): number =>
+      fetchMock.mock.calls.filter((c) => String(c[0]).includes('/reconciliation/matches')).length;
+    const before = matches();
+
+    fireEvent.click(retry);
+
+    await waitFor(() => {
+      expect(matches()).toBeGreaterThan(before);
+    });
   });
 });

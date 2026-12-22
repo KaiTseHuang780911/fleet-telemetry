@@ -1,4 +1,5 @@
 import { useFleetLatest } from '../api/queries';
+import { Failure } from '../Failure';
 import { hrefFor } from '../routes';
 import type { FleetVehicle } from '../api/types';
 import {
@@ -19,19 +20,29 @@ import {
  * The map and the charts come later, once this is known good.
  */
 export function Fleet(): React.JSX.Element {
-  const { data, error, isPending, isFetching, dataUpdatedAt } = useFleetLatest();
+  const { data, error, isPending, isFetching, dataUpdatedAt, refetch } = useFleetLatest();
+
+  // Whether a response has ever landed, which is not the same as whether one
+  // is in flight. `dataUpdatedAt` is 0 until the first success, and formatting
+  // that as a timestamp dates the board to the Unix epoch — the subtitle read
+  // "0 vehicles · updated 56 years ago" on a failed first load, which is a
+  // confident statement about a fleet the server never described.
+  const loaded = dataUpdatedAt !== 0;
+  const count = data?.length ?? 0;
 
   return (
     <>
       <header>
         <h1>Fleet</h1>
         <p className="subtitle">
-          {isPending
-            ? 'Loading…'
-            : `${data?.length ?? 0} vehicle${data?.length === 1 ? '' : 's'} · updated ${formatAge(
+          {loaded
+            ? `${count} vehicle${count === 1 ? '' : 's'} · updated ${formatAge(
                 new Date(dataUpdatedAt).toISOString(),
                 new Date(),
-              )}`}
+              )}`
+            : isPending
+              ? 'Loading…'
+              : 'Never loaded'}
           {/* A visible marker for an in-flight poll. Without it, a board that
               has quietly stopped refreshing looks identical to one where
               nothing has changed. */}
@@ -39,10 +50,19 @@ export function Fleet(): React.JSX.Element {
         </p>
       </header>
 
+      {/* Rendered alongside the table rather than instead of it when a poll
+          fails after a good load: the rows on screen are real, they are just
+          as old as the subtitle says. On a failed *first* load there is no
+          table, and this is the whole screen. */}
       {error !== null && (
-        <p className="error" role="alert">
-          {error.message}
-        </p>
+        <Failure
+          what={loaded ? 'a fresher fleet board' : 'the fleet board'}
+          error={error}
+          onRetry={() => {
+            void refetch();
+          }}
+          retrying={isFetching}
+        />
       )}
 
       {!isPending && data !== undefined && data.length === 0 && (

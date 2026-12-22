@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ActiveDay, Position, StopEvent, Trip } from '../api/types';
@@ -63,11 +63,31 @@ interface Fixtures {
   truncated?: boolean;
   stops?: StopEvent[];
   trips?: Trip[];
+  /**
+   * Endpoints to answer 500 for, by the fragment of their path.
+   *
+   * The screen asks four endpoints and they fail independently, which is the
+   * whole point of the tests below: losing the day list costs the screen,
+   * losing one day's positions costs that day.
+   */
+  fails?: readonly string[];
 }
 
 function renderVehicle(f: Fixtures = {}, urlDay: string | null = null): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn((input: unknown) => {
     const url = String(input);
+
+    if (f.fails?.some((fragment) => url.includes(fragment)) === true) {
+      return Promise.resolve(
+        // Shaped like the API's real error body, so the assertions below read
+        // the server's own words rather than a status line.
+        new Response(JSON.stringify({ error: 'derivation is down' }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+    }
+
     let body: unknown;
     if (url.includes('/fleet/latest')) {
       body = [
@@ -300,5 +320,71 @@ describe('Vehicle', () => {
     renderVehicle({ days: [day('2026-11-01', 138), day('2026-10-28', 764)] });
 
     expect(await screen.findByRole('heading', { name: /activity/i })).toBeDefined();
+  });
+});
+
+/**
+ * What the screen shows when the server does not answer.
+ *
+ * These exist because nothing here had an error-path test, and the bug they
+ * pin was exactly that: the old code printed the message in a sibling
+ * paragraph and then fell through to the branch below, which rendered a day
+ * picker over an empty day list, a map with no route and a legend explaining
+ * pins that were not there. Every assertion that something is *absent* is the
+ * actual regression; the ones about the message are incidental.
+ */
+describe('Vehicle, when a request fails', () => {
+  it('shows nothing but the failure when the day list does not load', async () => {
+    renderVehicle({ days: [day('2026-11-01', 138)], fails: ['/days'] });
+
+    expect(await screen.findByText(/could not load this vehicle's reporting days/i)).toBeDefined();
+    expect(screen.getByText('derivation is down')).toBeDefined();
+
+    // The fallthrough. None of these may appear on a screen with no day list.
+    expect(screen.queryByRole('group', { name: 'Day' })).toBeNull();
+    expect(screen.queryByTestId('route-map')).toBeNull();
+    expect(screen.queryByRole('heading', { name: /activity/i })).toBeNull();
+    expect(screen.queryByText(/stop the device reported/)).toBeNull();
+  });
+
+  it('keeps the day picker and the chart when only the day itself fails', async () => {
+    renderVehicle({
+      days: [day('2026-11-01', 138), day('2026-10-28', 764)],
+      fails: ['/positions'],
+    });
+
+    expect(await screen.findByText(/could not load the route for 2026-11-01/i)).toBeDefined();
+
+    // The day list arrived, so choosing another day is still possible and the
+    // whole-vehicle chart is still true.
+    expect(screen.getByRole('group', { name: 'Day' })).toBeDefined();
+    expect(screen.getByRole('heading', { name: /activity/i })).toBeDefined();
+
+    // But this day's route did not arrive, and an empty map would say it did.
+    expect(screen.queryByTestId('route-map')).toBeNull();
+    expect(screen.queryByText(/no fixes on this day/i)).toBeNull();
+  });
+
+  it('does not claim the vehicle never reported when the day list failed', async () => {
+    // The two states are a world apart — one is a real, quiet vehicle and the
+    // other is a broken server — and both used to render an absent route.
+    renderVehicle({ fails: ['/days'] });
+
+    expect(await screen.findByRole('button', { name: /try again/i })).toBeDefined();
+    expect(screen.queryByText(/never reported a position/i)).toBeNull();
+  });
+
+  it('refetches the failed day list when Try again is pressed', async () => {
+    const fetchMock = renderVehicle({ days: [day('2026-11-01', 138)], fails: ['/days'] });
+
+    const retry = await screen.findByRole('button', { name: /try again/i });
+    const before = fetchMock.mock.calls.filter((c) => String(c[0]).includes('/days')).length;
+
+    fireEvent.click(retry);
+
+    await waitFor(() => {
+      const after = fetchMock.mock.calls.filter((c) => String(c[0]).includes('/days')).length;
+      expect(after).toBeGreaterThan(before);
+    });
   });
 });

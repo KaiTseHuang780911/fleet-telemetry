@@ -2,6 +2,7 @@ import { lazy, Suspense, useMemo, useState } from 'react';
 
 import { useReconciliation, useReconciliationDetail } from '../api/queries';
 import type { MatchedStopPair, StopEvent } from '../api/types';
+import { Failure } from '../Failure';
 import { formatCoords, formatDuration, formatTimestamp, stopDuration } from '../format';
 import { exactAgreementCount, medianAbsSeconds } from './histogram';
 import {
@@ -57,8 +58,6 @@ export function Reconciliation(): React.JSX.Element {
   const median = useMemo(() => medianAbsSeconds(matched), [matched]);
   const exact = useMemo(() => exactAgreementCount(matched), [matched]);
 
-  const error = summary.error ?? detail.error;
-
   return (
     <>
       <header>
@@ -85,10 +84,19 @@ export function Reconciliation(): React.JSX.Element {
         ))}
       </div>
 
-      {error !== null && error !== undefined && (
-        <p className="error" role="alert">
-          {error.message}
-        </p>
+      {/* The two queries fail separately and are reported separately. The
+          summary is the cards and the note; the detail is the histogram and
+          the three tables, and its failure belongs down where those would
+          have been rather than up here. */}
+      {summary.isError && (
+        <Failure
+          what="the agreement summary"
+          error={summary.error}
+          onRetry={() => {
+            void summary.refetch();
+          }}
+          retrying={summary.isFetching}
+        />
       )}
 
       {summary.data !== undefined && (
@@ -141,10 +149,10 @@ export function Reconciliation(): React.JSX.Element {
             signed mean near zero with a large |Δt| is scatter; a signed mean close to |Δt|
             means every pair that disagrees disagrees in the same direction — which is not the
             same as all the pairs being offset. Read both against the{' '}
-            <strong>median</strong> and the <strong>exact agreement</strong> count: on the live
-            corpus 71 of 75 pairs sit at exactly zero and four at 69–120 s, so the two means
-            come out equal because every <strong>outlier</strong> points one way. The histogram
-            below is that distribution.
+            <strong>median</strong> and the <strong>exact agreement</strong> count: when most
+            pairs sit at exactly zero and the mean is far above the median, the two means come
+            out equal because every <strong>outlier</strong> points one way, not because the
+            pairs are uniformly offset.
           </p>
         </>
       )}
@@ -158,7 +166,16 @@ export function Reconciliation(): React.JSX.Element {
         </p>
       )}
 
-      {detail.isPending ? (
+      {detail.isError ? (
+        <Failure
+          what="the pairs behind these numbers"
+          error={detail.error}
+          onRetry={() => {
+            void detail.refetch();
+          }}
+          retrying={detail.isFetching}
+        />
+      ) : detail.isPending ? (
         <p className="empty">Loading…</p>
       ) : (
         detail.data !== undefined && (
@@ -177,7 +194,7 @@ export function Reconciliation(): React.JSX.Element {
             />
             <UnmatchedTable
               title="Derived only"
-              caption="The server derived these from the position stream; the device never reported them. They cluster on the days with holes in the position stream."
+              caption="The server derived these from the position stream; the device never reported them. Most are the gap rule at work rather than stops the device missed: re-derivation splits one long stop wherever the position stream fell silent for more than ten minutes, while the device's own historical stops stay frozen as its older detector recorded them. See ADR-013."
               stops={detail.data.derived_only}
             />
           </>

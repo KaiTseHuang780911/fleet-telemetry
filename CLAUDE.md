@@ -179,7 +179,27 @@ device, but **are not on CI** — that job is designed and undecided. Sentry is 
 
 **Phase 4 is complete. Slices 3a, 3b, 3c, 3d and 3e are done** (3a 2026-11-05, 3b and 3c
 2026-11-10, 3d 2026-11-13, 3e 2026-12-10). `/web` is a real Vite + React + TypeScript app
-with **170 tests** across fourteen files, three screens and hash routing.
+with **184 tests** across fifteen files, three screens and hash routing.
+
+**Every screen had an error path and none of them had a test, until 2026-12-21.** All three
+printed the server's message in a sibling `<p className="error">` and then went on rendering
+the branch below it, so a failed request produced a confident description of data the server
+had never sent: a day picker over an empty day list, a map with no route, and a fleet board
+reading `0 vehicles · updated 56 years ago` — `dataUpdatedAt` is 0 until the first success
+and was being formatted as a timestamp. Found by the 2026-12-21 `/impeccable critique`,
+which scored the dashboard 18/40 in Operate mode. Fixed by `web/src/Failure.tsx`: one block
+carrying the message *and* a Try again button, placed where the missing content would have
+been rather than above it. The structural rule is that the failures are now **separate** —
+losing a vehicle's day list costs the screen, losing one day's positions costs that day, and
+the activity chart sits outside the day's failure branch because it is drawn from the day
+list. The 12 new tests were run against the pre-change components and all 12 fail there; the
+30 existing ones pass either way. **An error path with no test is how this survived four
+slices**, and the absence assertions (`queryByTestId('route-map')` is null) are the
+regression — the ones about the message are incidental.
+
+See the real thing rather than trusting this: with the API and dev server up,
+`http://localhost:5173/#/vehicle/not-a-uuid` makes the API return a genuine
+`400 {"error":"vehicle id must be a UUID"}` through the whole stack.
 
 - **3a, the fleet board.** Every vehicle with its newest position, polled. Two endpoints
   landed with it: `GET /v1/fleet/latest` (one query, not N+1) and
@@ -592,6 +612,14 @@ previous detector produced. Caught on 2026-12-12 only because the 60-day pass re
   It now carries a Δt histogram, an **Exact agreement** card and a **Median |Δt|** card, and
   the copy says outliers rather than thresholds. The means stay, because the contrast between
   a mean of 5.3 s and a median of 0 s is the point.
+  **Amended 2026-12-21: 3e also baked `71 of 75` and `69–120 s` into the screen's own prose,
+  and by 2026-12-21 the live corpus read 73 of 78 with an outlier at 31 s, outside the stated
+  range.** A measurement written into a sentence has no way to go stale loudly — the same trap
+  as the lookback expiry above, one layer up. The note now describes the mechanism and leaves
+  every count to the cards, which compute theirs from the window on screen; a test asserts the
+  note states no pair count of its own. The `Derived only` caption was stale in the same way,
+  blaming "holes in the position stream" when the cause since ADR-013 is the gap rule splitting
+  long stops the frozen client rows still hold whole.
 - **Unmatchable client-only stops kept being *created* until 2026-12-12, and this entry
   used to deny it.** They are recorded on-device under a 90 s dwell, below the server's
   120 s, so nothing can pair them. ADR-012 raised the device to 120 s on 2026-11-12 — **in

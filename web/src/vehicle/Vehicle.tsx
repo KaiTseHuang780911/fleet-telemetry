@@ -8,6 +8,7 @@ import {
   useVehicleTrips,
 } from '../api/queries';
 import type { ActiveDay, StopEvent, Trip } from '../api/types';
+import { Failure } from '../Failure';
 import {
   formatCoords,
   formatDuration,
@@ -100,7 +101,17 @@ export function Vehicle({
   // measured against the same instant.
   const now = new Date();
 
-  const error = days.error ?? positions.error ?? stops.error ?? trips.error;
+  // Two failures, not one, because they cost different amounts.
+  //
+  // The day list decides which window the other three queries ask for, so
+  // losing it loses the screen — there is no day to show and no picker to
+  // choose another with. Losing a day's positions, stops or trips costs only
+  // that day: the picker still works, and the activity chart below is drawn
+  // from the day list, which arrived. Collapsing both into one `error` is what
+  // let the old code print the message and then render the empty result
+  // underneath it as though the server had answered.
+  const dayError = positions.error ?? stops.error ?? trips.error;
+  const dayRetrying = positions.isFetching || stops.isFetching || trips.isFetching;
 
   return (
     <>
@@ -119,13 +130,16 @@ export function Vehicle({
         </p>
       </header>
 
-      {error !== null && error !== undefined && (
-        <p className="error" role="alert">
-          {error.message}
-        </p>
-      )}
-
-      {days.isPending ? (
+      {days.isError ? (
+        <Failure
+          what="this vehicle's reporting days"
+          error={days.error}
+          onRetry={() => {
+            void days.refetch();
+          }}
+          retrying={days.isFetching}
+        />
+      ) : days.isPending ? (
         <p className="empty">Loading…</p>
       ) : days.data !== undefined && days.data.length === 0 ? (
         <p className="empty">This vehicle has never reported a position.</p>
@@ -137,35 +151,59 @@ export function Vehicle({
             selected={selected === null ? null : dayKeyOf(selected.day)}
           />
 
-          {positions.data?.truncated === true && (
-            <p className="warn-banner" role="alert">
-              This day held more than 5000 fixes, so the route below is cut short. A truncated
-              route looks exactly like a vehicle that stopped reporting — it is not.
-            </p>
-          )}
+          {dayError !== null && dayError !== undefined ? (
+            // In place of the map and the tables, not above them. An empty map
+            // and two absent tables are what a quiet day looks like, so drawing
+            // them here would claim the vehicle sat still rather than that the
+            // server did not answer.
+            <Failure
+              what={
+                selected === null
+                  ? "this day's route"
+                  : `the route for ${dayKeyOf(selected.day)}`
+              }
+              error={dayError}
+              onRetry={() => {
+                void Promise.all([positions.refetch(), stops.refetch(), trips.refetch()]);
+              }}
+              retrying={dayRetrying}
+            />
+          ) : (
+            <>
+              {positions.data?.truncated === true && (
+                <p className="warn-banner" role="alert">
+                  This day held more than 5000 fixes, so the route below is cut short. A
+                  truncated route looks exactly like a vehicle that stopped reporting — it is
+                  not.
+                </p>
+              )}
 
-          <Suspense fallback={<div className="map map-loading">Loading map…</div>}>
-            <RouteMap positions={fixes} stops={stopList} />
-          </Suspense>
+              <Suspense fallback={<div className="map map-loading">Loading map…</div>}>
+                <RouteMap positions={fixes} stops={stopList} />
+              </Suspense>
 
-          <p className="caption map-legend">
-            <span className="freshness-dot freshness-dot-live" /> stop the device reported
-            <span className="freshness-dot freshness-dot-recent legend-gap" /> stop the server
-            derived. Where both appear a short distance apart, that gap is the disagreement the
-            reconciliation screen measures.
-          </p>
+              <p className="caption map-legend">
+                <span className="freshness-dot freshness-dot-live" /> stop the device reported
+                <span className="freshness-dot freshness-dot-recent legend-gap" /> stop the
+                server derived. Where both appear a short distance apart, that gap is the
+                disagreement the reconciliation screen measures.
+              </p>
 
-          <StopList stops={stopList} now={now} />
-          <TripList trips={tripList} now={now} />
+              <StopList stops={stopList} now={now} />
+              <TripList trips={tripList} now={now} />
 
-          {fixes.length === 0 && !positions.isPending && (
-            <p className="empty">No fixes on this day.</p>
+              {fixes.length === 0 && !positions.isPending && (
+                <p className="empty">No fixes on this day.</p>
+              )}
+            </>
           )}
 
           {/* Last, and deliberately: everything above is the selected day, and
-              this is the whole vehicle. One Suspense boundary per lazy
-              component — a suspending import with no boundary above it throws
-              instead of rendering a fallback. */}
+              this is the whole vehicle — which is also why it sits outside the
+              day's failure branch. It is drawn from the day list, so a day
+              whose positions failed to load still has a chart. One Suspense
+              boundary per lazy component: a suspending import with no boundary
+              above it throws instead of rendering a fallback. */}
           <Suspense fallback={<div className="chart chart-loading">Loading chart…</div>}>
             <ActivityChart days={days.data ?? []} />
           </Suspense>
