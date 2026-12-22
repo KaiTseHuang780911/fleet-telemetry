@@ -17,6 +17,7 @@ const SILENT = '#5a6675'; /* --silent, the same grey the fleet board uses for a
 const AXIS = '#8b97a6'; /* --muted */
 const GRID = '#262f3a'; /* --line */
 const PANEL = '#171d24'; /* --panel */
+const TEXT = '#e4e9ef'; /* --text */
 
 /**
  * Fixes per calendar day, with the silent days drawn in.
@@ -67,9 +68,15 @@ export function ActivityChart({ days }: { days: readonly ActiveDay[] }): React.J
                 tickFormatter={(key: string) => key.slice(5)}
               />
               <YAxis stroke={AXIS} tickLine={false} fontSize={12} allowDecimals={false} />
+              {/* itemStyle is not optional here, unlike on the Δt histogram.
+                  Recharts colours a tooltip's value from the series' own
+                  `fill`, and this Bar has none — the colours are per-Cell, so
+                  silent days can be grey. With no fill to read it falls back
+                  to black, which on this panel is 1.24:1 and invisible. */}
               <Tooltip
                 contentStyle={{ background: PANEL, border: `1px solid ${GRID}`, fontSize: 12 }}
                 labelStyle={{ color: AXIS }}
+                itemStyle={{ color: TEXT }}
               />
               {/* One Cell per bar is how Recharts colours bars individually —
                   `fill` on the Bar applies to all of them. */}

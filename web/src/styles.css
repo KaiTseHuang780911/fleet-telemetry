@@ -152,6 +152,73 @@ td {
   border-radius: 8px;
 }
 
+/* ---- failure ------------------------------------------------------------- */
+
+/* A failed request and its retry. Same surface as .error, which it replaced on
+   all three screens: what changed is that the block carries the recovery, so
+   the markup cannot print a message and then draw an empty result under it. */
+.failure {
+  padding: 16px;
+  margin-bottom: 16px;
+  background: rgba(255, 107, 107, 0.08);
+  border: 1px solid rgba(255, 107, 107, 0.3);
+  border-radius: 8px;
+}
+
+.failure-what {
+  margin: 0;
+  color: var(--error);
+  font-weight: 600;
+}
+
+.failure-why {
+  margin: 4px 0 12px;
+  max-width: 68ch;
+  color: var(--muted);
+  font-size: 13px;
+  /* A fetch error can be one unbroken URL. Without this it widens the block
+     past the viewport instead of wrapping. */
+  overflow-wrap: break-word;
+}
+
+/* --muted rather than --line for the border: --line sits at 1.25:1 on the
+   panel, which is fine for a table edge and not fine for the one control on a
+   screen that has failed. */
+.retry {
+  padding: 6px 14px;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  background: var(--panel);
+  border: 1px solid var(--muted);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.retry:hover:not(:disabled) {
+  border-color: var(--text);
+}
+
+.retry:disabled {
+  color: var(--muted);
+  border-color: var(--line);
+  cursor: default;
+}
+
+/* The focus ring ships from the browser otherwise, in a blue belonging to no
+   palette on this page. Named for every control here, not only the new one —
+   the chips and the nav had none either, and a keyboard user on a dark screen
+   had nothing to follow. */
+.retry:focus-visible,
+.chip:focus-visible,
+.nav-link:focus-visible,
+a.label:focus-visible {
+  /* No radius here: an outline follows the element's own border-radius, and
+     setting one would square off the chips' 999px pill. */
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
 footer p {
   margin-top: 24px;
   color: var(--muted);
@@ -205,7 +272,11 @@ nav {
   cursor: pointer;
 }
 
-.chip:hover {
+/* Scoped off the active chip deliberately. `.chip:hover` is two classes worth
+   of specificity and `.chip-active` is one, so hover won whatever the source
+   order: the selected chip's dark-on-light label reverted to --text on a
+   --text background and the day under the cursor became unreadable. */
+.chip:not(.chip-active):hover {
   color: var(--text);
 }
 
