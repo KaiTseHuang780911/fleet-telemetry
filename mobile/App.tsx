@@ -36,6 +36,8 @@ import {
 } from './src/location/permissions';
 import { MockRoute } from './src/location/mock';
 import { RouteScreen } from './src/screens/RouteScreen';
+import { StatusScreen } from './src/screens/StatusScreen';
+import type { StatusDeps } from './src/status/service';
 import {
   getCurrentFix,
   isTracking,
@@ -56,7 +58,7 @@ import {
   shouldAutoDrain,
   type DrainTrigger,
 } from './src/queue/autodrain';
-import { SqliteOutbox } from './src/queue/sqlite';
+import { SqliteOutbox, type LocalStatus } from './src/queue/sqlite';
 import { SyncEngine, type SyncEvent } from './src/queue/sync';
 import {
   DEFAULT_SYNC_CONFIG,
@@ -66,6 +68,9 @@ import {
   type Transport,
 } from './src/queue/types';
 import { makePositionItem } from './src/telemetry/readings';
+
+/** Tab labels, kept apart from the tab ids so the ids stay stable for Maestro. */
+const TAB_LABELS = { status: 'Status', route: 'Route', outbox: 'Outbox' } as const;
 
 /** Wraps the real transport so the UI can simulate a dead network. */
 class ToggleableTransport implements Transport {
@@ -111,10 +116,16 @@ export default function App() {
   const [fixCount, setFixCount] = useState(0);
   const [stopDebug, setStopDebug] = useState<string | null>(null);
   const [mockRunning, setMockRunning] = useState(false);
-  // Which screen is showing. A two-way toggle rather than a navigation library:
-  // there are two screens and one of them is scaffolding, so the dependency
-  // would cost more than it saves until there is a third.
-  const [tab, setTab] = useState<'outbox' | 'route'>('route');
+  // Which screen is showing. Still a plain toggle rather than a navigation
+  // library: three screens, no nesting, no deep links, no history to speak of.
+  // Status is the default because it is the only screen a worker has a reason
+  // to open — the other two are scaffolding and diagnostics.
+  const [tab, setTab] = useState<'status' | 'outbox' | 'route'>('status');
+
+  /** Newest local status declaration, polled alongside everything else. */
+  const [workerStatus, setWorkerStatus] = useState<LocalStatus | null>(null);
+  /** Status declarations still sitting in the outbox. */
+  const [statusPending, setStatusPending] = useState(0);
 
   const storeRef = useRef<SqliteOutbox | null>(null);
   const engineRef = useRef<SyncEngine | null>(null);
@@ -200,6 +211,8 @@ export default function App() {
         setLastFix(await store.getSetting(LAST_FIX_SETTING));
         setFixCount(Number((await store.getSetting(FIX_COUNT_SETTING)) ?? '0'));
         setStopDebug(await store.getSetting(STOP_DEBUG_SETTING));
+        setWorkerStatus(await store.currentStatusLocal());
+        setStatusPending(await store.pendingStatusCount());
       }
       setTracking(await isTracking());
       setLocationOn(await servicesEnabled());
@@ -466,6 +479,55 @@ export default function App() {
     }
   }, [lastFix]);
 
+  /**
+   * What the status screen needs to declare a transition.
+   *
+   * Null until the database is open, which is what the screen renders its
+   * loading state from — a button that silently does nothing because the store
+   * is not ready is worse than a button that is not there yet.
+   *
+   * Keyed on `ready` and `lastFix`: the refs themselves never trigger a render,
+   * so `ready` is what tells this to rebuild once the store exists.
+   */
+  const statusDeps = useMemo<StatusDeps | null>(() => {
+    if (!ready) return null;
+
+    return {
+      // The refs are read inside these closures, at call time, never during
+      // render — `ready` is set only after both are assigned, and reading
+      // `.current` while rendering would let React hand back a stale value.
+      // A null handle here means the store was closed under a screen that is
+      // still mounted, which must raise rather than silently discard a
+      // declaration the worker believes they made.
+      recordStatusLocal: (event) => {
+        const store = storeRef.current;
+        if (!store) throw new Error('outbox is closed');
+        return store.recordStatusLocal(event);
+      },
+      enqueue: (items) => {
+        const engine = engineRef.current;
+        if (!engine) throw new Error('sync engine is gone');
+        return engine.enqueue(items);
+      },
+      startTracking,
+      stopTracking,
+      // The last background fix, not a fresh one. Asking for a new fix here
+      // would make the button wait on GPS, and a declaration must never do
+      // that — see the note on StatusDeps.lastKnownPosition.
+      lastKnownPosition: () => {
+        if (!lastFix) return null;
+        try {
+          const parsed: unknown = JSON.parse(lastFix);
+          const { lat, lon } = parsed as { lat?: unknown; lon?: unknown };
+          if (typeof lat === 'number' && typeof lon === 'number') return { lat, lon };
+          return null;
+        } catch {
+          return null;
+        }
+      },
+    };
+  }, [ready, lastFix]);
+
   const trackState = trackingState({
     registered: tracking,
     servicesEnabled: locationOn,
@@ -505,7 +567,7 @@ export default function App() {
       <StatusBar style="light" />
 
       <View style={styles.tabs}>
-        {(['route', 'outbox'] as const).map((name) => (
+        {(['status', 'route', 'outbox'] as const).map((name) => (
           <Pressable
             key={name}
             // testID rather than matching visible text: a flow that keys on a
@@ -513,14 +575,27 @@ export default function App() {
             // suite is reporting on copy rather than behaviour.
             testID={`tab-${name}`}
             onPress={() => setTab(name)}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: tab === name }}
             style={[styles.tab, tab === name && styles.tabOn]}
           >
             <Text style={[styles.tabText, tab === name && styles.tabTextOn]}>
-              {name === 'route' ? 'Route' : 'Outbox'}
+              {TAB_LABELS[name]}
             </Text>
           </Pressable>
         ))}
       </View>
+
+      {tab === 'status' ? (
+        <StatusScreen
+          deps={statusDeps}
+          current={workerStatus}
+          pending={statusPending}
+          nowMs={polledAt}
+          onChanged={() => void refresh()}
+          onLog={note}
+        />
+      ) : null}
 
       {tab === 'route' ? <RouteScreen onLog={note} /> : null}
 

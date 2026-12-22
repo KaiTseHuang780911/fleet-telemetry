@@ -11,7 +11,7 @@
  */
 
 /** What an outbox row carries. */
-export type OutboxKind = 'position' | 'stop_event';
+export type OutboxKind = 'position' | 'stop_event' | 'status_event';
 
 export interface OutboxItem {
   /**
@@ -63,7 +63,13 @@ export interface OutboxStore {
 
 /** Sends a batch. The transport owns HTTP; the engine owns policy. */
 export interface Transport {
-  send(deviceId: string, items: OutboxItem[]): Promise<SendOutcome>;
+  /**
+   * `queueDepth` is how many rows the outbox holds right now, including this
+   * batch. Optional because it is telemetry about the device rather than part
+   * of delivery: a transport that cannot supply it omits the field, and the
+   * server stores NULL rather than a misleading 0.
+   */
+  send(deviceId: string, items: OutboxItem[], queueDepth?: number): Promise<SendOutcome>;
 }
 
 export interface SyncConfig {

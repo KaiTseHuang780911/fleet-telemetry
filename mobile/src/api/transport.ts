@@ -12,8 +12,10 @@ import type { OutboxItem, SendOutcome, Transport } from '../queue/types';
 interface IngestResponse {
   accepted: number;
   accepted_stops: number;
+  accepted_status: number;
   rejected?: { id: string; reason: string }[];
   rejected_stops?: { id: string; reason: string }[];
+  rejected_status?: { id: string; reason: string }[];
 }
 
 export interface HttpTransportOptions {
@@ -34,9 +36,10 @@ export class HttpTransport implements Transport {
     this.fetchImpl = opts.fetchImpl ?? fetch;
   }
 
-  async send(deviceId: string, items: OutboxItem[]): Promise<SendOutcome> {
+  async send(deviceId: string, items: OutboxItem[], queueDepth?: number): Promise<SendOutcome> {
     const readings = items.filter((i) => i.kind === 'position').map((i) => i.payload);
     const stopEvents = items.filter((i) => i.kind === 'stop_event').map((i) => i.payload);
+    const statusEvents = items.filter((i) => i.kind === 'status_event').map((i) => i.payload);
 
     const body = JSON.stringify({
       device_id: deviceId,
@@ -46,6 +49,14 @@ export class HttpTransport implements Transport {
       sent_at: new Date().toISOString(),
       readings,
       stop_events: stopEvents,
+      status_events: statusEvents,
+      // How much is still queued on this device, including the batch being
+      // sent. The server cannot infer it: a quiet device and a device with a
+      // full outbox and no connectivity look identical from the outside, and
+      // only one of them means a timesheet is incomplete. Omitted rather than
+      // sent as 0 when the caller did not supply it, so "not reported" stays
+      // distinguishable from "empty".
+      queue_depth: queueDepth,
     });
 
     const controller = new AbortController();
@@ -86,6 +97,7 @@ export class HttpTransport implements Transport {
       const rejectedIds = [
         ...(parsed.rejected ?? []).map((r) => r.id),
         ...(parsed.rejected_stops ?? []).map((r) => r.id),
+        ...(parsed.rejected_status ?? []).map((r) => r.id),
       ];
       const rejectedSet = new Set(rejectedIds);
 

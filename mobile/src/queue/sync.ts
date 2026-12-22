@@ -104,7 +104,10 @@ export class SyncEngine {
         return { ...EMPTY_DRAIN, dropped, remaining: await this.store.count() };
       }
 
-      const outcome = await this.transport.send(this.deviceId, batch);
+      // Read before the send so the number describes the backlog the server is
+      // being told about, rather than what is left after this batch lands.
+      const queueDepth = await this.store.count();
+      const outcome = await this.transport.send(this.deviceId, batch, queueDepth);
       const plan = planForOutcome(batch, outcome, this.cfg);
 
       if (plan.removeIds.length) await this.store.remove(plan.removeIds);
