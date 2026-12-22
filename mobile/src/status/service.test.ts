@@ -23,7 +23,7 @@
 
 import type { OutboxItem } from '../queue/types';
 import type { LocalStatus } from '../queue/sqlite';
-import { declare, type StatusDeps } from './service';
+import { declare, FLUSH_TIMEOUT_MS, type StatusDeps } from './service';
 jest.mock('react-native-get-random-values', () => ({}));
 jest.mock('uuid', () => {
   let n = 0;
@@ -208,5 +208,113 @@ describe('declare', () => {
     // with nothing on either side saying why.
     await expect(declare(r.deps, null, 'working')).rejects.toThrow('disk full');
     expect(calls).toEqual(['enqueue']);
+  });
+});
+
+/**
+ * The flush, slice 7c.
+ *
+ * ADR-014 §4 asks for the flag to be *sent* before the GPS stops, not merely
+ * written. 7b queued it and left delivery to the sync engine, which is right for
+ * every transition except the one that switches off the thing that does the
+ * delivering. These tests pin that the flush happens only there, that it happens
+ * after the durable writes and before the radio goes quiet, and that it can
+ * never cost the worker their declaration.
+ */
+describe('declare, flushing before the radio goes quiet', () => {
+  it('flushes between recording the declaration and stopping GPS', async () => {
+    const r = recorder({
+      flush: async () => {
+        r.calls.push('flush');
+      },
+    });
+
+    await declare(r.deps, 'off_shift', 'privacy');
+
+    // Durable, announced, then silent. A flush before `enqueue` would send an
+    // empty queue; a flush after `stopTracking` is the bug 7c exists to fix.
+    expect(r.calls).toEqual(['enqueue', 'recordLocal', 'flush', 'stopTracking']);
+  });
+
+  it('does not flush on a transition that keeps reporting', async () => {
+    const r = recorder({
+      flush: async () => {
+        r.calls.push('flush');
+      },
+    });
+
+    await declare(r.deps, 'working', 'on_break');
+
+    // Still reporting, so the next ordinary drain carries it within seconds.
+    // Forcing a send here would wake the radio on every button press.
+    expect(r.calls).not.toContain('flush');
+    expect(r.calls).toEqual(['enqueue', 'recordLocal', 'startTracking']);
+  });
+
+  it('stops GPS anyway when the flush fails', async () => {
+    const r = recorder({
+      flush: async () => {
+        r.calls.push('flush');
+        throw new Error('network unreachable');
+      },
+    });
+
+    const result = await declare(r.deps, 'off_shift', 'privacy');
+
+    // Offline is the normal case in the field. A worker standing in a basement
+    // must still get privacy mode, and the event is already durable in both the
+    // outbox and the local table — only its delivery is late.
+    expect(result).toEqual({ ok: true, status: 'privacy' });
+    expect(r.calls).toEqual(['enqueue', 'recordLocal', 'flush', 'stopTracking']);
+  });
+
+  it('stops GPS on the deadline rather than waiting out a hung flush', async () => {
+    jest.useFakeTimers();
+    try {
+      let settle: (() => void) | undefined;
+      const r = recorder({
+        // Never resolves on its own. A captive portal that accepts the socket
+        // and then says nothing looks exactly like this.
+        flush: () =>
+          new Promise<void>((resolve) => {
+            settle = resolve;
+          }),
+        flushTimeoutMs: 5_000,
+      });
+
+      const pending = declare(r.deps, 'off_shift', 'privacy');
+
+      // Let the two awaits before the race settle, then prove the race really
+      // is still open — tracking has not moved.
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(r.calls).toEqual(['enqueue', 'recordLocal']);
+
+      jest.advanceTimersByTime(5_000);
+
+      await expect(pending).resolves.toEqual({ ok: true, status: 'privacy' });
+      expect(r.calls).toEqual(['enqueue', 'recordLocal', 'stopTracking']);
+      settle?.();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('declares normally when the host supplies no flush at all', async () => {
+    const r = recorder();
+
+    const result = await declare(r.deps, 'off_shift', 'privacy');
+
+    // `flush` is optional so that a host without a sync engine — and every test
+    // above this block — still gets a working declaration.
+    expect(result).toEqual({ ok: true, status: 'privacy' });
+    expect(r.calls).toEqual(['enqueue', 'recordLocal', 'stopTracking']);
+  });
+
+  it('defaults the deadline to five seconds', () => {
+    // Pinned because it is the number a future reader will want to change, and
+    // because the default living in the service rather than at each call site
+    // is what keeps it one number.
+    expect(FLUSH_TIMEOUT_MS).toBe(5_000);
   });
 });

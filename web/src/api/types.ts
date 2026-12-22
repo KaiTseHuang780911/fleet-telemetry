@@ -62,6 +62,20 @@ export interface Vehicle {
 export interface FleetVehicle extends Vehicle {
   /** Null for a registered device that has not sent a fix yet. */
   latest: Position | null;
+  /**
+   * The worker's newest declared status, and when they declared it.
+   *
+   * Both null for a device that has never declared one, which is every vehicle
+   * registered before phase 7. `null`, not `?` — the Go fields carry no
+   * omitempty, so the keys are always present, and `api/internal/api/
+   * contract_test.go` fails if that ever changes.
+   *
+   * Typed as the enum rather than `string` to match CurrentWorkerStatus below,
+   * which made the same call. The database's CHECK constraint is what makes it
+   * true; if a fifth status is ever added, both of these have to change.
+   */
+  worker_status: WorkerStatusValue | null;
+  worker_status_at: Timestamp | null;
 }
 
 /** A single reading. Every optional field here is a sensor that may be absent. */

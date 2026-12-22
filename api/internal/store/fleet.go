@@ -23,6 +23,23 @@ type FleetVehicle struct {
 	// fix is a real state a dispatcher needs to see, and a missing key reads as
 	// "no such field" rather than "no data yet".
 	Latest *Position `json:"latest"`
+
+	// WorkerStatus is the newest status the worker declared, and WorkerStatusAt
+	// is when they declared it. Both nil for a vehicle that has never reported
+	// one, which is every vehicle registered before phase 7.
+	//
+	// Two scalars rather than a nested WorkerStatusEvent. The board needs the
+	// value and its age and nothing else; carrying the event whole would put the
+	// declaration's coordinates on a screen that has no use for them, and a
+	// worker's position is the thing this feature exists to stop publishing.
+	//
+	// No omitempty, deliberately. A nil pointer with omitempty drops the key
+	// entirely and types as `field?: T` in TypeScript; without it the key is
+	// present as null and types as `field: T | null`. The second is what the
+	// dashboard wants — "declared nothing" is an answer, not an absent field —
+	// and contract_test.go pins the difference.
+	WorkerStatus   *string    `json:"worker_status"`
+	WorkerStatusAt *time.Time `json:"worker_status_at"`
 }
 
 // LatestPerVehicle returns every vehicle with its newest position, in one
@@ -44,11 +61,22 @@ type FleetVehicle struct {
 // make a freshly registered device invisible on the board that exists to show
 // it — which is the same failure mode that once left the route screen showing a
 // wiped device's empty window.
+//
+// The second lateral is the worker's declared status, added in 7c. It is here
+// rather than left to a per-vehicle call for the same reason as the first: the
+// board shows the whole fleet, and a dispatcher who cannot tell declared
+// silence from a flat battery is reading the one thing ADR-014 exists to
+// disambiguate. Two laterals, still one round trip, still one index seek each.
+//
+// Newest status by recorded_at, not received_at — the same rule as
+// WorkerStatusFor, and it has to be the same or the board and the vehicle's own
+// status endpoint would disagree about a late-draining outbox.
 func (s *Store) LatestPerVehicle(ctx context.Context) ([]FleetVehicle, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT v.id, v.external_id, v.label, v.created_at,
 		       p.reading_id, p.recorded_at, p.received_at, p.lat, p.lon,
-		       p.speed_mps, p.heading_deg, p.accuracy_m, p.battery_pct, p.motion_state
+		       p.speed_mps, p.heading_deg, p.accuracy_m, p.battery_pct, p.motion_state,
+		       e.status, e.recorded_at
 		  FROM vehicles v
 		  LEFT JOIN LATERAL (
 		        SELECT reading_id, recorded_at, received_at, lat, lon,
@@ -58,6 +86,13 @@ func (s *Store) LatestPerVehicle(ctx context.Context) ([]FleetVehicle, error) {
 		         ORDER BY recorded_at DESC
 		         LIMIT 1
 		  ) p ON true
+		  LEFT JOIN LATERAL (
+		        SELECT status, recorded_at
+		          FROM worker_status_events
+		         WHERE vehicle_id = v.id
+		         ORDER BY recorded_at DESC
+		         LIMIT 1
+		  ) e ON true
 		 ORDER BY p.recorded_at DESC NULLS LAST, v.external_id
 	`)
 	if err != nil {
@@ -91,6 +126,7 @@ func (s *Store) LatestPerVehicle(ctx context.Context) ([]FleetVehicle, error) {
 			&fv.ID, &fv.ExternalID, &fv.Label, &fv.CreatedAt,
 			&readingID, &recordedAt, &receivedAt, &lat, &lon,
 			&speedMPS, &headingDeg, &accuracyM, &batteryPct, &motionState,
+			&fv.WorkerStatus, &fv.WorkerStatusAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan fleet vehicle: %w", err)
 		}

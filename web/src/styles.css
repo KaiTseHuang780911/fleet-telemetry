@@ -127,8 +127,42 @@ td {
 .freshness-dot-stale { background: var(--stale); }
 .freshness-dot-silent { background: var(--silent); }
 
+/* Declared silence (slice 7c): a ring, not a fifth colour.
+
+   The four dots above all encode one thing — how old the newest fix is — and
+   the 2026-12-22 critique of the fleet board found this palette already
+   carrying two meanings per hue across screens, with two encodings that were
+   colour alone. Hollow-versus-filled is a shape difference, so it survives
+   greyscale, colour blindness and a bad monitor in sunlight.
+
+   --muted, not --silent: 5.61:1 on the panel against --silent's 2.90:1, which
+   misses even the 3:1 floor for a non-text indicator. The global
+   `box-sizing: border-box` is what keeps the ring 8px wide like its siblings. */
+.freshness-dot-declared {
+  background: transparent;
+  border: 2px solid var(--muted);
+}
+
 .age-stale { color: var(--stale); }
 .age-silent { color: var(--silent); }
+
+/* A declared-silence age is neither current nor a fault. --muted reads as
+   secondary information rather than as an alarm, which is exactly its status. */
+.age-declared { color: var(--muted); }
+
+.status {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Never declared. Muted, because "this worker has told us nothing" is the
+   quietest fact on the row, not a warning. */
+.status-none { color: var(--muted); }
+
+.status-since {
+  color: var(--muted);
+  font-size: 13px;
+}
 
 .never,
 .empty {

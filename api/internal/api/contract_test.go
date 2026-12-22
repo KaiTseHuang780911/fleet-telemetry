@@ -127,10 +127,16 @@ func TestResponseJSONKeys(t *testing.T) {
 			// alongside "latest" rather than nested under it. If that ever
 			// changes to a named field the key set collapses to two and this
 			// test says so.
-			name:  "FleetVehicle (GET /v1/fleet/latest)",
-			value: store.FleetVehicle{Vehicle: populatedVehicle(), Latest: ptr(populatedPosition())},
+			name: "FleetVehicle (GET /v1/fleet/latest)",
+			value: store.FleetVehicle{
+				Vehicle:        populatedVehicle(),
+				Latest:         ptr(populatedPosition()),
+				WorkerStatus:   ptr(store.StatusPrivacy),
+				WorkerStatusAt: ptr(time.Now().UTC()),
+			},
 			want: []string{
 				"created_at", "external_id", "id", "label", "last_reported_at", "latest",
+				"worker_status", "worker_status_at",
 			},
 		},
 		{
@@ -287,9 +293,17 @@ func TestOptionalKeysVanishWhenEmpty(t *testing.T) {
 			optional: nil,
 		},
 		{
-			name:     "FleetVehicle keeps latest as null",
-			value:    store.FleetVehicle{},
-			want:     []string{"created_at", "external_id", "id", "label", "last_reported_at", "latest"},
+			name:  "FleetVehicle keeps latest and the worker status as null",
+			value: store.FleetVehicle{},
+			// The status pair is the case this test exists for. Every vehicle
+			// registered before phase 7 has never declared a status, so null is
+			// the common answer, not the edge one — and a dropped key would make
+			// the dashboard's `worker_status === null` check compile cleanly and
+			// never match.
+			want: []string{
+				"created_at", "external_id", "id", "label", "last_reported_at", "latest",
+				"worker_status", "worker_status_at",
+			},
 			optional: nil,
 		},
 		{

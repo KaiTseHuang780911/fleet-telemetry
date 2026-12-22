@@ -1,0 +1,77 @@
+/**
+ * How the board reads a worker's declared status.
+ *
+ * Pure, and in its own module beside the screen for the same reason
+ * `reconciliation/histogram.ts` and `vehicle/activity.ts` are: the decisions
+ * here are the part worth testing, and they are testable without rendering.
+ *
+ * The design decision this encodes is the one in ADR-014's Context. The board
+ * already had a signal for "this vehicle has gone quiet" — the freshness dot
+ * and the red age — and it meant *something is wrong*. Privacy mode produces an
+ * identically quiet vehicle with nothing wrong at all. Painting that row with
+ * the fault colours is the dashboard crying wolf about the one silence it fully
+ * understands, so declared silence takes the alarm off and says why instead.
+ */
+
+import type { WorkerStatusValue } from '../api/types';
+
+/**
+ * The word shown in the Status column.
+ *
+ * Words, not a fifth dot colour. The 2026-12-22 critique of this screen found
+ * the palette already overloaded — green means "fresh" here and "client source"
+ * on the vehicle screen — and that two of its encodings were colour-only. A
+ * label is unambiguous, survives greyscale, and needs no legend.
+ *
+ * An em dash for never-declared, not "unknown": every vehicle registered before
+ * phase 7 is in that state, and "unknown" implies the question was asked.
+ */
+export function statusLabel(status: WorkerStatusValue | null | undefined): string {
+  // `== null`, loosely, which in JavaScript is true for both null and
+  // undefined and for nothing else — the one place loose equality is the
+  // clearer tool. Both cases have to be handled and they mean the same thing on
+  // screen, but they arise differently: null is the server saying "never
+  // declared", undefined is an API older than this dashboard not sending the key
+  // at all. The type says the key is always there and contract_test.go holds the
+  // server to it, but a deployment where one is newer than the other is exactly
+  // when a type is a claim rather than a fact.
+  if (status == null) return '—';
+
+  // No `default` branch, deliberately. The switch is exhaustive over
+  // WorkerStatusValue, so adding a fifth status makes TypeScript report a
+  // missing return here rather than silently rendering it as nothing.
+  switch (status) {
+    case 'working':
+      return 'working';
+    case 'on_break':
+      return 'on break';
+    case 'off_shift':
+      return 'off shift';
+    case 'privacy':
+      return 'privacy';
+  }
+}
+
+/**
+ * Whether this status accounts for the vehicle being quiet.
+ *
+ * Only privacy mode does. `off_shift` keeps reporting on purpose — ADR-014
+ * keeps location on off shift for vehicle recovery — so an off-shift vehicle
+ * that has stopped reporting really has a problem, and must keep the alarm.
+ * That asymmetry is the whole reason this is a function rather than a check for
+ * `status !== null` at the call site.
+ */
+export function silenceIsDeclared(status: WorkerStatusValue | null | undefined): boolean {
+  return status === 'privacy';
+}
+
+/**
+ * The tooltip on a row whose silence was declared.
+ *
+ * Carries the "as of", because a privacy declaration made two minutes ago and
+ * one made three days ago are different situations and the column's single word
+ * cannot tell them apart.
+ */
+export function declaredSilenceTitle(label: string, age: string): string {
+  return `Location reporting was switched off by the worker ${age}, not lost — ${label}.`;
+}

@@ -317,6 +317,33 @@ export default function App() {
 
   const drain = useCallback(() => runDrain('manual'), [runDrain]);
 
+  /**
+   * Drain until the queue is empty, for a privacy declaration.
+   *
+   * A loop rather than one `runDrain`, because `SyncEngine.drain()` sends a
+   * single batch by design and a status event enqueued behind a backlog would
+   * not be in it. A worker who has been offline for a day and then goes into
+   * privacy mode is exactly the case where the announcement matters most and
+   * the first batch is all positions.
+   *
+   * `declare` bounds the whole thing with a deadline and stops GPS regardless,
+   * so this is allowed to keep running after it is abandoned — it is still
+   * draining a queue the app wants drained either way. It terminates on an
+   * empty queue or on the first error; a `remaining` that does not fall would
+   * loop forever, so the error check is what makes it finite.
+   */
+  const flushOutbox = useCallback(async () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+
+    for (;;) {
+      const result = await engine.drain();
+      setLastDrain(result);
+      if (result.error !== null || result.remaining === 0 || result.sent === 0) break;
+    }
+    await refresh();
+  }, [refresh]);
+
   // Real connectivity, distinct from the simulated toggle above.
   //
   // This listener used to do nothing but colour a label. Coming back into
@@ -486,8 +513,9 @@ export default function App() {
    * loading state from — a button that silently does nothing because the store
    * is not ready is worse than a button that is not there yet.
    *
-   * Keyed on `ready` and `lastFix`: the refs themselves never trigger a render,
-   * so `ready` is what tells this to rebuild once the store exists.
+   * Keyed on `ready`, `lastFix` and `flushOutbox`: the refs themselves never
+   * trigger a render, so `ready` is what tells this to rebuild once the store
+   * exists.
    */
   const statusDeps = useMemo<StatusDeps | null>(() => {
     if (!ready) return null;
@@ -509,6 +537,7 @@ export default function App() {
         if (!engine) throw new Error('sync engine is gone');
         return engine.enqueue(items);
       },
+      flush: flushOutbox,
       startTracking,
       stopTracking,
       // The last background fix, not a fresh one. Asking for a new fix here
@@ -526,7 +555,7 @@ export default function App() {
         }
       },
     };
-  }, [ready, lastFix]);
+  }, [ready, lastFix, flushOutbox]);
 
   const trackState = trackingState({
     registered: tracking,
