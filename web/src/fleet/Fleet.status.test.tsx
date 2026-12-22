@@ -39,6 +39,7 @@ function vehicle(overrides: Partial<FleetVehicle> = {}): FleetVehicle {
     latest: null,
     worker_status: null,
     worker_status_at: null,
+    worker_status_source: null,
     last_moved_at: null,
     ...overrides,
   };
@@ -298,5 +299,62 @@ describe('the fleet board Moving column', () => {
     await renderFleet([withFix(null)]);
     const tr = row('11111111-1111-7111-8111-111111111111');
     expect(within(tr).queryByText('driving')).toBeNull();
+  });
+});
+
+/**
+ * An inferred status on the board, slice 7e.
+ *
+ * The row for a shift the server closed looks identical to one a worker ended
+ * themselves unless something says otherwise, and they are not the same fact.
+ */
+describe('the fleet board and inferred statuses', () => {
+  it('marks a status the server inferred', async () => {
+    await renderFleet([
+      vehicle({
+        worker_status: 'off_shift',
+        worker_status_at: QUIET,
+        worker_status_source: 'server',
+      }),
+    ]);
+
+    const tr = row('11111111-1111-7111-8111-111111111111');
+    expect(within(tr).getByText('off shift')).toBeDefined();
+    const tag = tr.querySelector('.status-inferred');
+    expect(tag).not.toBeNull();
+    // A word, not only a colour or an icon. The critique of this screen found
+    // two colour-only encodings already; a third would be worse here, because
+    // this one qualifies a payroll fact.
+    expect(tag?.textContent?.trim()).toBe('auto');
+    expect(tag?.getAttribute('title')).toMatch(/Nobody ended this shift/);
+  });
+
+  it('leaves a status the worker declared unmarked', async () => {
+    await renderFleet([
+      vehicle({
+        worker_status: 'off_shift',
+        worker_status_at: QUIET,
+        worker_status_source: 'worker',
+      }),
+    ]);
+
+    const tr = row('11111111-1111-7111-8111-111111111111');
+    // The control. A tag on every off-shift row would be noise, and noise is
+    // how a real signal stops being read.
+    expect(tr.querySelector('.status-inferred')).toBeNull();
+    expect(within(tr).getByText('off shift')).toBeDefined();
+  });
+
+  it('does not mark a status from an API that predates authorship', async () => {
+    // worker_status_source absent entirely, which is what the binary serving
+    // :8080 during development actually returns.
+    const v = vehicle({ worker_status: 'off_shift', worker_status_at: QUIET });
+    const legacy = { ...v } as Record<string, unknown>;
+    delete legacy.worker_status_source;
+
+    await renderFleet([legacy as unknown as FleetVehicle]);
+
+    const tr = row('11111111-1111-7111-8111-111111111111');
+    expect(tr.querySelector('.status-inferred')).toBeNull();
   });
 });

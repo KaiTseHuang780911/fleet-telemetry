@@ -13,7 +13,7 @@
  * understands, so declared silence takes the alarm off and says why instead.
  */
 
-import type { FleetVehicle, WorkerStatusValue } from '../api/types';
+import type { FleetVehicle, StatusSource, WorkerStatusValue } from '../api/types';
 
 /**
  * What the position stream says about a vehicle's motion — ADR-014 §5.
@@ -113,4 +113,33 @@ export function silenceIsDeclared(status: WorkerStatusValue | null | undefined):
  */
 export function declaredSilenceTitle(label: string, age: string): string {
   return `Location reporting was switched off by the worker ${age}, not lost — ${label}.`;
+}
+
+/**
+ * Whether this status was inferred by the server rather than declared — the
+ * backstop in ADR-014 §6 closing a working period nobody ended.
+ *
+ * Takes undefined as well as null for the same reason statusLabel does: an API
+ * older than this dashboard omits the key. Unknown authorship must read as the
+ * worker's, because that is what every status written before 7e actually was,
+ * and marking real declarations as inferred would be the more damaging error.
+ */
+export function wasInferred(source: StatusSource | null | undefined): boolean {
+  return source === 'server';
+}
+
+/**
+ * The tooltip on an inferred status.
+ *
+ * Says what the server did and, importantly, what it does not know. The
+ * timestamp on an inferred close is the last moment the vehicle produced
+ * evidence, not the moment the worker stopped — the system does not know that
+ * and must not imply it.
+ */
+export function inferredStatusTitle(age: string): string {
+  return (
+    `Nobody ended this shift. The server closed it ${age} after the vehicle stopped ` +
+    'moving and reporting, stamped at the last evidence rather than at the moment it ' +
+    'gave up looking. Not a declaration by the worker.'
+  );
 }

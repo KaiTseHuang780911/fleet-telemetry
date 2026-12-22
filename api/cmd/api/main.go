@@ -85,9 +85,14 @@ func dispatch(logger *slog.Logger) error {
 		}
 	case "derive":
 		return runDerive(logger)
+	case "sweep":
+		return runSweep(logger)
 
 	default:
-		return fmt.Errorf("unknown command %q: want migrate or derive, or no argument to serve", os.Args[1])
+		return fmt.Errorf(
+			"unknown command %q: want migrate, derive or sweep, or no argument to serve",
+			os.Args[1],
+		)
 	}
 }
 
@@ -170,6 +175,53 @@ func movementGates() store.MovementGates {
 		MaxAccuracyM:  cfg.MaxAccuracyM,
 		Horizon:       envDuration("MOVEMENT_HORIZON_MS", store.DefaultMovementHorizon),
 	}
+}
+
+// runSweep closes working periods nobody ended, and exits — ADR-014 §6.
+//
+// A subcommand only, with no in-process loop beside it, and that is a different
+// call from derivation's. Derivation has DERIVE_INTERVAL_MS because a developer
+// running `npm run dev` needs live trips and reconciliation to see anything at
+// all. Nobody needs a working period auto-closed to develop against, and the
+// write is the server overriding a human's claim about their own paid hours —
+// the last thing that should start happening because an environment variable
+// was left set. It is a cron entry, run deliberately.
+//
+// It is nonetheless safe to run concurrently with another copy of itself: every
+// close carries a deterministic id and the insert is ON CONFLICT DO NOTHING.
+func runSweep(logger *slog.Logger) error {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		return errors.New("DATABASE_URL is not set")
+	}
+
+	ctx := context.Background()
+	st, err := store.New(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	after := envDuration("ABANDON_AFTER_MS", store.DefaultAbandonAfter)
+	sweeper := derive.NewSweeper(st, movementGates(), after, logger)
+
+	sum, err := sweeper.Run(ctx, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	// Always logged, including the all-zero case. RunPeriodically logs a
+	// derivation pass only when it touched something, and CLAUDE.md records
+	// what that cost: an unreachable window was indistinguishable from an idle
+	// system for a whole demo. A sweep that found nothing and a sweep that
+	// never looked must not look alike.
+	logger.Info("sweep complete",
+		"working", sum.Working,
+		"abandoned", sum.Abandoned,
+		"closed", sum.Closed,
+		"after_ms", after.Milliseconds(),
+		"duration_ms", sum.Duration.Milliseconds(),
+	)
+	return nil
 }
 
 // run holds the real logic so that every failure path can return an error

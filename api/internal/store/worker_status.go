@@ -39,6 +39,16 @@ type WorkerStatusEvent struct {
 	ReceivedAt time.Time `json:"received_at"`
 	Lat        *float64  `json:"lat"`
 	Lon        *float64  `json:"lon"`
+
+	// Source is who authored this event: SourceWorker for a button press,
+	// SourceServer for a close the backstop inferred — ADR-014 §6.
+	//
+	// Empty means worker. The zero value has to be the common case, because
+	// every caller but the sweep builds these from the wire, where there is no
+	// source field and must not be one: a device could set it and claim the
+	// server's authority for its own guesses. InsertWorkerStatusEvents
+	// normalises the empty string, so this is a default rather than a hole.
+	Source string `json:"source"`
 }
 
 // WorkerStatusSnapshot answers "what is this worker doing, and how much do I
@@ -87,6 +97,7 @@ func (s *Store) InsertWorkerStatusEvents(ctx context.Context, events []WorkerSta
 		receivedAts = make([]time.Time, n)
 		lats        = make([]*float64, n)
 		lons        = make([]*float64, n)
+		sources     = make([]string, n)
 	)
 	for i, e := range events {
 		ids[i] = e.ID
@@ -96,17 +107,26 @@ func (s *Store) InsertWorkerStatusEvents(ctx context.Context, events []WorkerSta
 		receivedAts[i] = e.ReceivedAt
 		lats[i] = e.Lat
 		lons[i] = e.Lon
+
+		// Normalised here rather than left to the column's DEFAULT, because an
+		// explicit value in the INSERT list overrides the default even when it
+		// is the empty string — and '' fails the CHECK. Everything arriving
+		// from the wire has a zero Source and means worker.
+		sources[i] = e.Source
+		if sources[i] == "" {
+			sources[i] = SourceWorker
+		}
 	}
 
 	tag, err := s.pool.Exec(ctx, `
 		INSERT INTO worker_status_events
-		            (id, vehicle_id, status, recorded_at, received_at, lat, lon)
-		SELECT id, vehicle_id, status, recorded_at, received_at, lat, lon
+		            (id, vehicle_id, status, recorded_at, received_at, lat, lon, source)
+		SELECT id, vehicle_id, status, recorded_at, received_at, lat, lon, source
 		  FROM unnest($1::uuid[], $2::uuid[], $3::text[], $4::timestamptz[],
-		              $5::timestamptz[], $6::float8[], $7::float8[])
-		    AS t(id, vehicle_id, status, recorded_at, received_at, lat, lon)
+		              $5::timestamptz[], $6::float8[], $7::float8[], $8::text[])
+		    AS t(id, vehicle_id, status, recorded_at, received_at, lat, lon, source)
 		ON CONFLICT (id) DO NOTHING
-	`, ids, vehicleIDs, statuses, recordedAts, receivedAts, lats, lons)
+	`, ids, vehicleIDs, statuses, recordedAts, receivedAts, lats, lons, sources)
 	if err != nil {
 		return 0, fmt.Errorf("insert %d worker status events: %w", n, err)
 	}
@@ -143,6 +163,14 @@ func (s *Store) RecordDeviceSyncState(ctx context.Context, vehicleID uuid.UUID, 
 // past, and an event the worker made at 08:00 that arrived at 14:00 is still an
 // 08:00 event — ordering by arrival would let a stale transition overwrite a
 // newer one simply by being delivered later.
+//
+// received_at breaks the tie, added in 7e. ADR-014 §3 says "the latest event by
+// recorded_at" and leaves two events at the same instant undefined; the
+// backstop makes that reachable, because a worker who declares working and
+// never moves is closed at the declaration's own timestamp. Of two events
+// claiming one moment, the one learned later is the later truth — and without
+// this the reducer would pick arbitrarily and the sweep would appear to have
+// done nothing, intermittently.
 func (s *Store) WorkerStatusFor(ctx context.Context, vehicleID uuid.UUID) (WorkerStatusSnapshot, error) {
 	snap := WorkerStatusSnapshot{VehicleID: vehicleID}
 
@@ -152,22 +180,23 @@ func (s *Store) WorkerStatusFor(ctx context.Context, vehicleID uuid.UUID) (Worke
 		recordedAt *time.Time
 		receivedAt *time.Time
 		lat, lon   *float64
+		source     *string
 	)
 
 	err := s.pool.QueryRow(ctx, `
-		SELECT e.id, e.status, e.recorded_at, e.received_at, e.lat, e.lon,
+		SELECT e.id, e.status, e.recorded_at, e.received_at, e.lat, e.lon, e.source,
 		       v.queue_depth, v.queue_depth_at
 		  FROM vehicles v
 		  LEFT JOIN LATERAL (
-		        SELECT id, status, recorded_at, received_at, lat, lon
+		        SELECT id, status, recorded_at, received_at, lat, lon, source
 		          FROM worker_status_events
 		         WHERE vehicle_id = v.id
-		         ORDER BY recorded_at DESC
+		         ORDER BY recorded_at DESC, received_at DESC
 		         LIMIT 1
 		  ) e ON true
 		 WHERE v.id = $1
 	`, vehicleID).Scan(
-		&eventID, &status, &recordedAt, &receivedAt, &lat, &lon,
+		&eventID, &status, &recordedAt, &receivedAt, &lat, &lon, &source,
 		&snap.QueueDepth, &snap.QueueDepthAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -188,6 +217,7 @@ func (s *Store) WorkerStatusFor(ctx context.Context, vehicleID uuid.UUID) (Worke
 			ReceivedAt: *receivedAt,
 			Lat:        lat,
 			Lon:        lon,
+			Source:     *source,
 		}
 	}
 	return snap, nil

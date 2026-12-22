@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
 import type { FleetVehicle, Position, WorkerStatusValue } from '../api/types';
-import { declaredSilenceTitle, motionOf, silenceIsDeclared, statusLabel } from './status';
+import {
+  declaredSilenceTitle,
+  inferredStatusTitle,
+  motionOf,
+  silenceIsDeclared,
+  statusLabel,
+  wasInferred,
+} from './status';
 
 describe('statusLabel', () => {
   it('spells every status as something a dispatcher reads, not as the wire value', () => {
@@ -106,6 +113,7 @@ function row(latest: Position | null, lastMovedAt: string | null): FleetVehicle 
     latest,
     worker_status: null,
     worker_status_at: null,
+    worker_status_source: null,
     last_moved_at: lastMovedAt,
   };
 }
@@ -151,5 +159,41 @@ describe('motionOf', () => {
     // is the failure ADR-012 was written about.
     const driving: Position = { ...position(AT), motion_state: 'driving', speed_mps: 14 };
     expect(motionOf(row(driving, null))).toEqual({ kind: 'long-still' });
+  });
+});
+
+/**
+ * Authorship, slice 7e — ADR-014 §6.
+ *
+ * The server closes a working period nobody ended. These two functions are the
+ * difference between a dashboard that shows that honestly and one that passes
+ * a machine's inference off as a person's word.
+ */
+describe('wasInferred', () => {
+  it('is true only for a status the server authored', () => {
+    expect(wasInferred('server')).toBe(true);
+    expect(wasInferred('worker')).toBe(false);
+  });
+
+  it('treats unknown authorship as the worker’s', () => {
+    // Null is a vehicle with no status at all; undefined is an API older than
+    // this dashboard, which omits the key. Every status written before 7e was
+    // genuinely a button press, and marking real declarations as inferred is
+    // the more damaging of the two possible errors here — it would put a
+    // provenance warning on a fact that has nothing wrong with it.
+    expect(wasInferred(null)).toBe(false);
+    expect(wasInferred(undefined)).toBe(false);
+  });
+});
+
+describe('inferredStatusTitle', () => {
+  it('says the server closed it, and declines to claim when work stopped', () => {
+    const title = inferredStatusTitle('5h ago');
+    expect(title).toContain('Nobody ended this shift');
+    expect(title).toContain('5h ago');
+    // The timestamp is the last evidence, not the moment work stopped — the
+    // system does not know the latter and the tooltip must not imply it.
+    expect(title).toContain('last evidence');
+    expect(title).toContain('Not a declaration by the worker');
   });
 });

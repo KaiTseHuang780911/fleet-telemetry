@@ -41,6 +41,16 @@ type FleetVehicle struct {
 	WorkerStatus   *string    `json:"worker_status"`
 	WorkerStatusAt *time.Time `json:"worker_status_at"`
 
+	// WorkerStatusSource is who authored that status: SourceWorker for a button
+	// press, SourceServer for a close the backstop inferred — ADR-014 §6.
+	//
+	// On the board rather than left to the per-vehicle endpoint, because the
+	// row it changes the meaning of is on the board: "off shift" that a worker
+	// declared and "off shift" the server guessed at are different facts, and a
+	// dispatcher deciding whether to call someone needs to know which they are
+	// looking at.
+	WorkerStatusSource *string `json:"worker_status_source"`
+
 	// LastMovedAt is the newest sample inside the movement horizon that
 	// exceeded StillSpeedMps — ADR-014 §5's moving status, as a timestamp
 	// rather than a label.
@@ -99,7 +109,7 @@ func (s *Store) LatestPerVehicle(ctx context.Context, g MovementGates) ([]FleetV
 		SELECT v.id, v.external_id, v.label, v.created_at,
 		       p.reading_id, p.recorded_at, p.received_at, p.lat, p.lon,
 		       p.speed_mps, p.heading_deg, p.accuracy_m, p.battery_pct, p.motion_state,
-		       e.status, e.recorded_at,
+		       e.status, e.recorded_at, e.source,
 		       m.recorded_at
 		  FROM vehicles v
 		  LEFT JOIN LATERAL (
@@ -111,10 +121,10 @@ func (s *Store) LatestPerVehicle(ctx context.Context, g MovementGates) ([]FleetV
 		         LIMIT 1
 		  ) p ON true
 		  LEFT JOIN LATERAL (
-		        SELECT status, recorded_at
+		        SELECT status, recorded_at, source
 		          FROM worker_status_events
 		         WHERE vehicle_id = v.id
-		         ORDER BY recorded_at DESC
+		         ORDER BY recorded_at DESC, received_at DESC
 		         LIMIT 1
 		  ) e ON true
 		  LEFT JOIN LATERAL (`+movementLateralSQL+`
@@ -152,7 +162,7 @@ func (s *Store) LatestPerVehicle(ctx context.Context, g MovementGates) ([]FleetV
 			&fv.ID, &fv.ExternalID, &fv.Label, &fv.CreatedAt,
 			&readingID, &recordedAt, &receivedAt, &lat, &lon,
 			&speedMPS, &headingDeg, &accuracyM, &batteryPct, &motionState,
-			&fv.WorkerStatus, &fv.WorkerStatusAt,
+			&fv.WorkerStatus, &fv.WorkerStatusAt, &fv.WorkerStatusSource,
 			&fv.LastMovedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan fleet vehicle: %w", err)

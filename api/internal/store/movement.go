@@ -63,25 +63,37 @@ type Movement struct {
 	LastMovedAt *time.Time
 }
 
-// movementLateralSQL is the correlated subquery that finds a vehicle's newest
-// moving sample. Shared verbatim between the per-vehicle read and the fleet
-// board so the two cannot drift into disagreeing about what movement is.
+// movingSampleSQL is what counts as movement, and it is the only definition of
+// it in this package. Every query that asks the question embeds this fragment
+// rather than retyping the comparison: two queries each deciding what moving
+// means are two detectors, and ADR-012 is the record of what that costs.
 //
-// $1 is StillSpeedMps, $2 MaxAccuracyM, $3 the horizon's start.
+// $1 is StillSpeedMps and $2 MaxAccuracyM. The *time bound* is deliberately not
+// here — each caller has a different and correct one. The board looks back a
+// fixed horizon; the sweep looks back to the moment the worker declared they
+// were working, which bounds its scan far more tightly and exactly.
 //
 // speed_mps IS NOT NULL is load-bearing and mirrors `stationary` in
 // derive/detect.go: a sample with no reported speed counts as stationary there,
 // because treating unknown as movement would stop a device that never reports
 // speed from ever recording a stop. The same reading has to hold here, or a
 // vehicle whose GPS omits speed would appear to be permanently travelling.
+//
+// `> $1`, not `>=`. `stationary` is `<= StillSpeedMps`, so a sample at exactly
+// 1.0 m/s is stationary there and must be stationary here.
+const movingSampleSQL = `
+	       speed_mps IS NOT NULL
+	   AND speed_mps > $1
+	   AND (accuracy_m IS NULL OR accuracy_m <= $2)`
+
+// movementLateralSQL finds a vehicle's newest moving sample inside a horizon
+// passed as $3. Used by the per-vehicle read and the fleet board.
 const movementLateralSQL = `
 	SELECT recorded_at
 	  FROM positions
 	 WHERE vehicle_id = v.id
 	   AND recorded_at >= $3
-	   AND speed_mps IS NOT NULL
-	   AND speed_mps > $1
-	   AND (accuracy_m IS NULL OR accuracy_m <= $2)
+	   AND` + movingSampleSQL + `
 	 ORDER BY recorded_at DESC
 	 LIMIT 1`
 

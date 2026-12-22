@@ -1,7 +1,12 @@
 # ADR-014: Worker status is declared, privacy mode requires off-shift
 
-- **Status:** proposed. No code is written against this yet; phase 7 implements it.
+- **Status:** accepted. Implemented by phase 7, slices 7a–7e.
 - **Date:** 2026-12-18
+- **Amended:** 2026-12-22, by slice 7e. Two changes, both below under
+  *Amendments*: §6's backstop writes an append-only INSERT rather than the
+  UPDATE this ADR assumed, which removes its concurrency problem entirely; and
+  status events gained a `source` column, without which the server's inference
+  would be stored in the same shape as a worker's claim.
 
 ## Context
 
@@ -233,6 +238,16 @@ and it is already computed, which is what makes it tempting. §5 is why not.
   replica would duplicate the work — and this inherits that unsolved problem
   plus a worse one: derivation is idempotent and a sweep that writes `UPDATE`s
   is not safely run twice at once.
+  **Superseded by the 7e amendment.** Half of this is wrong: the sweep writes an
+  INSERT with a deterministic id, so it *is* idempotent and concurrency-safe. The
+  first half stands — nothing schedules it in production.
+- **A worker on foot all day is closed at zero hours.** Added by 7e. "Last
+  evidence" is last *movement*, so a worker who declared working, parked, and
+  spent the day on foot at one site produces a zero-length period. The vehicle
+  is the only sensor; when it does not move, the system has no evidence of work,
+  and the alternative — crediting the hours anyway — would make the backstop
+  pay out for exactly the case it exists to catch. Real, bounded, and the thing
+  most likely to need revisiting first.
 - **8 hours is a guess, like the six thresholds before it.** It is far above a
   lunch break and far below the 207.9 h silence that motivated it; the honest
   claim is the right order of magnitude, not a tuned value.
@@ -242,6 +257,85 @@ and it is already computed, which is what makes it tempting. §5 is why not.
   existing.
 - **`00001_init.sql` carries a false comment** that this ADR obliges someone to
   fix.
+
+## Amendments
+
+### 7e, 2026-12-22: the backstop writes an INSERT, so it needs no lock
+
+§6 says the backstop is "an `UPDATE` to an old row" and the Consequences warn
+that "a sweep that writes `UPDATE`s is not safely run twice at once". Both
+sentences are wrong, and they are wrong because §6 was written against ADR-013's
+abandoned-stop problem — where closing a stop genuinely is an `UPDATE` — without
+re-reading §3 of this document.
+
+§3 made worker status an append-only event log whose current value is a
+reduction. Under that model there is no row to update: closing a working period
+is *appending an `off_shift` event*. And once it is an insert, idempotence is
+free. The close's id is a UUIDv5 over `(vehicle_id, closing instant)`, so two
+passes over the same evidence compute the same id and the second collides with
+the `ON CONFLICT (id) DO NOTHING` that §3 already required for at-least-once
+delivery.
+
+So the sweep is safe to run twice, and safe to run two copies at once, with no
+lock, no advisory lock and no leader election. That removes the sharpest edge in
+the Consequences. What it does not remove is the other half: **nothing schedules
+it in production**, for the reason ADR-009 gives, and `sweep` ships as a
+subcommand rather than an in-process loop. Deliberately no `SWEEP_INTERVAL_MS`
+to match `DERIVE_INTERVAL_MS` — a developer needs derivation running to see
+anything at all, and nobody needs a working period auto-closed to develop
+against. This write is the server overriding a human's claim about their own
+paid hours, and it should not begin happening because an environment variable
+was left set.
+
+### 7e, 2026-12-22: status events carry a source
+
+This ADR never says how a server-authored close is distinguished from a button
+press, and nothing in §3's schema could. That is a hole: the sweep's inference
+would be stored in exactly the shape of a worker's claim, and a timesheet built
+on §2 would bill the two identically — which is the single thing the ADR-002 /
+ADR-014 lineage exists to prevent.
+
+`worker_status_events.source` is `'worker'` or `'server'`, defaulting to
+`'worker'`. The schema solved this before: `stop_events.source` separates the
+device's detector from the server's, and ADR-012's whole measurement is possible
+only because the two are distinguishable rows rather than one merged opinion.
+
+Deliberately not `'client'`/`'derived'`. The parallel is real, but a status
+event is not *derived* from anything — it is declared by a person or inferred by
+a sweep — and naming the second one 'derived' would invite reading an inference
+as evidence, which is the error the column exists to stop.
+
+The wire format does **not** carry a source, and must not: a device could set it
+and claim the server's authority for its own guesses. Ingestion writes
+`'worker'` unconditionally; only the sweep names `'server'`.
+
+### 7e, 2026-12-22: the reducer breaks ties on received_at
+
+§3 says current status is "the latest event by `recorded_at`" and leaves two
+events claiming the same instant undefined. The backstop makes that reachable: a
+worker who declares working and never moves is closed at the declaration's own
+timestamp, so the close and the declaration tie exactly.
+
+The reducer now orders by `(recorded_at DESC, received_at DESC)`. Of two events
+claiming one moment, the one learned later is the later truth. Without it
+Postgres picks arbitrarily and the sweep appears to have done nothing,
+intermittently — the worst available failure mode for a write this consequential.
+
+### 7e, 2026-12-22: "last evidence" means last movement
+
+§6 says a period closes "at the timestamp of the last evidence" and glosses it
+as "where the worker was last seen", which reads like the last position report.
+It cannot be. §6's own argument for the second trigger is that a phone on a
+kitchen counter reports continuously; anchoring on reports would close the
+period at roughly *now* and post a full day to the timesheet — the same
+absurdity as the 232.6 h stop, reached from the opposite direction.
+
+Last evidence is therefore the **last movement**, falling back to the working
+declaration itself when the vehicle has not moved since. The fallback yields a
+zero-length period for a worker who declared working and never moved. That reads
+harshly and is correct: the system has no evidence of work and must not invent
+any. It also mis-serves a worker who genuinely spent the day on foot at one
+site, which is a real cost and is listed below.
 
 **Revisit when:** a worker needs privacy while on shift for a legitimate reason
 nobody has thought of; a second worker shares a vehicle, which breaks the

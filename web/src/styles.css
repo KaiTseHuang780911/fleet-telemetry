@@ -447,3 +447,17 @@ a.label:hover {
   border-radius: 8px;
   font-size: 13px;
 }
+
+/* An inferred status (slice 7e): the server closed a shift nobody ended.
+
+   A quiet tag rather than a warning colour. It is not an error and not an
+   alert — it is a provenance note — but it must never be invisible, because
+   the row otherwise reads exactly like a worker who pressed the button. Small
+   caps at --muted is the same register the table headers already use, so it
+   reads as metadata without competing with the status word it qualifies. */
+.status-inferred {
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}

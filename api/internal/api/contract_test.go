@@ -129,15 +129,17 @@ func TestResponseJSONKeys(t *testing.T) {
 			// test says so.
 			name: "FleetVehicle (GET /v1/fleet/latest)",
 			value: store.FleetVehicle{
-				Vehicle:        populatedVehicle(),
-				Latest:         ptr(populatedPosition()),
-				WorkerStatus:   ptr(store.StatusPrivacy),
-				WorkerStatusAt: ptr(time.Now().UTC()),
-				LastMovedAt:    ptr(time.Now().UTC()),
+				Vehicle:            populatedVehicle(),
+				Latest:             ptr(populatedPosition()),
+				WorkerStatus:       ptr(store.StatusPrivacy),
+				WorkerStatusAt:     ptr(time.Now().UTC()),
+				LastMovedAt:        ptr(time.Now().UTC()),
+				WorkerStatusSource: ptr(store.SourceServer),
 			},
 			want: []string{
 				"created_at", "external_id", "id", "label", "last_moved_at",
 				"last_reported_at", "latest", "worker_status", "worker_status_at",
+				"worker_status_source",
 			},
 		},
 		{
@@ -236,7 +238,7 @@ func TestResponseJSONKeys(t *testing.T) {
 			name:  "CurrentWorkerStatus (nested in the above)",
 			value: CurrentWorkerStatus{Status: "working", Lat: ptr(49.28), Lon: ptr(-123.12)},
 			want: []string{
-				"lag_seconds", "lat", "lon", "received_at", "recorded_at", "status",
+				"lag_seconds", "lat", "lon", "received_at", "recorded_at", "source", "status",
 			},
 		},
 		{
@@ -308,6 +310,7 @@ func TestOptionalKeysVanishWhenEmpty(t *testing.T) {
 			want: []string{
 				"created_at", "external_id", "id", "label", "last_moved_at",
 				"last_reported_at", "latest", "worker_status", "worker_status_at",
+				"worker_status_source",
 			},
 			optional: nil,
 		},
@@ -348,7 +351,7 @@ func TestOptionalKeysVanishWhenEmpty(t *testing.T) {
 			name:  "CurrentWorkerStatus keeps lat and lon as null when the device had no fix",
 			value: CurrentWorkerStatus{},
 			want: []string{
-				"lag_seconds", "lat", "lon", "received_at", "recorded_at", "status",
+				"lag_seconds", "lat", "lon", "received_at", "recorded_at", "source", "status",
 			},
 			optional: nil,
 		},

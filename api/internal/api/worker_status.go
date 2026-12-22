@@ -80,6 +80,17 @@ type CurrentWorkerStatus struct {
 	// had no fix to offer.
 	Lat *float64 `json:"lat"`
 	Lon *float64 `json:"lon"`
+
+	// Source is "worker" for a button press and "server" for a close the
+	// backstop inferred — ADR-014 §6. Never null: a status nobody authored
+	// cannot exist.
+	//
+	// It changes what the status *means*, not merely where it came from. An
+	// off_shift a worker declared is a fact about their day; an off_shift the
+	// server wrote is a statement that it stopped seeing evidence, at an
+	// instant it chose. A timesheet that bills the second as the first is the
+	// failure this whole ADR lineage is about.
+	Source string `json:"source"`
 }
 
 // handleVehicleStatus returns a worker's current declared status.
@@ -134,6 +145,7 @@ func (s *Server) handleVehicleStatus(w http.ResponseWriter, r *http.Request) {
 			ReceivedAt: c.ReceivedAt,
 			LagSeconds: int64(c.ReceivedAt.Sub(c.RecordedAt).Seconds()),
 			Lat:        c.Lat,
+			Source:     c.Source,
 			Lon:        c.Lon,
 		}
 	}

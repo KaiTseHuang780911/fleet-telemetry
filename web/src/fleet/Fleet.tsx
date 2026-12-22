@@ -9,7 +9,14 @@ import {
   formatSpeed,
   freshnessOf,
 } from '../format';
-import { declaredSilenceTitle, motionOf, silenceIsDeclared, statusLabel } from './status';
+import {
+  declaredSilenceTitle,
+  inferredStatusTitle,
+  motionOf,
+  silenceIsDeclared,
+  statusLabel,
+  wasInferred,
+} from './status';
 
 /**
  * The fleet board: every vehicle and where it last was.
@@ -155,6 +162,9 @@ function VehicleRow({
   const declaredAge = formatAge(vehicle.worker_status_at, now);
   const title = declared ? declaredSilenceTitle(label, declaredAge) : freshness;
 
+  // Slice 7e: this status is the backstop's inference, not the worker's word.
+  const inferred = wasInferred(vehicle.worker_status_source);
+
   return (
     <tr data-testid={`vehicle-row-${vehicle.id}`}>
       <td>
@@ -174,12 +184,26 @@ function VehicleRow({
       </td>
       {/* `== null` catches undefined too — an API older than this dashboard
           omits the key rather than sending null. See statusLabel. */}
-      <td className={vehicle.worker_status == null ? 'status status-none' : 'status'}>
+      <td
+        className={vehicle.worker_status == null ? 'status status-none' : 'status'}
+        title={inferred ? inferredStatusTitle(declaredAge) : undefined}
+      >
         {label}
         {/* The "as of" only where it changes the reading. A worker who declared
             privacy two minutes ago and one who declared it three days ago are
             different situations and the word alone cannot tell them apart. */}
         {declared && <span className="status-since"> {declaredAge}</span>}
+        {/* Slice 7e. The row looks identical to a worker who pressed off-shift
+            themselves, and it is not the same fact: this one is the server
+            saying it stopped seeing them. A dispatcher deciding whether to
+            phone someone needs that, and a timesheet must never bill the
+            second as the first. */}
+        {inferred && (
+          <span className="status-inferred" title={inferredStatusTitle(declaredAge)}>
+            {' '}
+            auto
+          </span>
+        )}
       </td>
       <td
         className={declared ? 'age age-declared' : `age age-${freshness}`}

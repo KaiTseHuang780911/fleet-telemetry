@@ -77,6 +77,16 @@ export interface FleetVehicle extends Vehicle {
   worker_status: WorkerStatusValue | null;
   worker_status_at: Timestamp | null;
   /**
+   * Who authored that status — ADR-014 §6.
+   *
+   * `'worker'` is a button press. `'server'` is a close the backstop inferred
+   * after a declared-working vehicle stopped producing evidence, and it changes
+   * what the status *means*: an off_shift the worker declared is a fact about
+   * their day, an off_shift the server wrote says only that it stopped seeing
+   * them, at an instant it chose. Null exactly when `worker_status` is null.
+   */
+  worker_status_source: StatusSource | null;
+  /**
    * The newest fix inside the server's movement horizon that exceeded the
    * still-speed gate — ADR-014 §5's moving status.
    *
@@ -209,6 +219,16 @@ export interface ReconciliationDetail {
  * off shift" has to ask for both 'off_shift' and 'privacy'. See ADR-014.
  */
 export type WorkerStatusValue = 'working' | 'on_break' | 'off_shift' | 'privacy';
+
+/**
+ * Who authored a status event — ADR-014 §6.
+ *
+ * Not the `'client' | 'derived'` pair `EventSource` uses for stops. The
+ * parallel is real, but a status event is not derived from anything: it is
+ * declared by a person or inferred by a sweep, and calling the second 'derived'
+ * would invite reading an inference as evidence.
+ */
+export type StatusSource = 'worker' | 'server';
 
 /** The newest status a worker declared. */
 export interface CurrentWorkerStatus {
