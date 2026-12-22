@@ -70,3 +70,13 @@ $RECYCLE.BIN/
 # never being able to update a published app again, so it lives outside
 # mobile/android/ — `expo prebuild --clean` deletes that directory wholesale.
 mobile/credentials/
+
+# --- local agent config ---
+# Per-developer Claude Code settings and Impeccable's per-developer hook
+# consent. Both are machine-local: they carry absolute launcher paths and
+# personal permission grants, so committing them would push one machine's
+# setup onto everyone cloning. The shared, reviewable halves --
+# .claude/settings.json and .impeccable/config.json -- stay tracked.
+.claude/settings.local.json
+.impeccable/config.local.json
+.impeccable/hook.cache.json
