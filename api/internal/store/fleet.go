@@ -40,6 +40,20 @@ type FleetVehicle struct {
 	// and contract_test.go pins the difference.
 	WorkerStatus   *string    `json:"worker_status"`
 	WorkerStatusAt *time.Time `json:"worker_status_at"`
+
+	// LastMovedAt is the newest sample inside the movement horizon that
+	// exceeded StillSpeedMps — ADR-014 §5's moving status, as a timestamp
+	// rather than a label.
+	//
+	// A timestamp because the label is the smaller fact. "Travelling" is
+	// LastMovedAt equal to the newest fix; everything a dispatcher actually
+	// wants to know past that — moving, parked ten minutes, parked since
+	// Tuesday — is the age of this value, and a label would throw it away.
+	//
+	// Nil means no movement inside the horizon, which is deliberately two
+	// situations in one value: never moved, and not moved lately. See
+	// MovementGates.Horizon.
+	LastMovedAt *time.Time `json:"last_moved_at"`
 }
 
 // LatestPerVehicle returns every vehicle with its newest position, in one
@@ -71,12 +85,22 @@ type FleetVehicle struct {
 // Newest status by recorded_at, not received_at — the same rule as
 // WorkerStatusFor, and it has to be the same or the board and the vehicle's own
 // status endpoint would disagree about a late-draining outbox.
-func (s *Store) LatestPerVehicle(ctx context.Context) ([]FleetVehicle, error) {
+//
+// The third lateral is movement, added in 7d, and it is the *same SQL text* as
+// the per-vehicle read — see movementLateralSQL. Shared rather than retyped
+// because two queries that each decide what "moving" means are two detectors,
+// and ADR-012 is the record of what that costs.
+func (s *Store) LatestPerVehicle(ctx context.Context, g MovementGates) ([]FleetVehicle, error) {
+	// One instant for the whole board, so every row's horizon is measured from
+	// the same moment rather than drifting across the query's execution.
+	since := time.Now().UTC().Add(-g.Horizon)
+
 	rows, err := s.pool.Query(ctx, `
 		SELECT v.id, v.external_id, v.label, v.created_at,
 		       p.reading_id, p.recorded_at, p.received_at, p.lat, p.lon,
 		       p.speed_mps, p.heading_deg, p.accuracy_m, p.battery_pct, p.motion_state,
-		       e.status, e.recorded_at
+		       e.status, e.recorded_at,
+		       m.recorded_at
 		  FROM vehicles v
 		  LEFT JOIN LATERAL (
 		        SELECT reading_id, recorded_at, received_at, lat, lon,
@@ -93,8 +117,10 @@ func (s *Store) LatestPerVehicle(ctx context.Context) ([]FleetVehicle, error) {
 		         ORDER BY recorded_at DESC
 		         LIMIT 1
 		  ) e ON true
+		  LEFT JOIN LATERAL (`+movementLateralSQL+`
+		  ) m ON true
 		 ORDER BY p.recorded_at DESC NULLS LAST, v.external_id
-	`)
+	`, g.StillSpeedMps, g.MaxAccuracyM, since)
 	if err != nil {
 		return nil, fmt.Errorf("query fleet latest: %w", err)
 	}
@@ -127,6 +153,7 @@ func (s *Store) LatestPerVehicle(ctx context.Context) ([]FleetVehicle, error) {
 			&readingID, &recordedAt, &receivedAt, &lat, &lon,
 			&speedMPS, &headingDeg, &accuracyM, &batteryPct, &motionState,
 			&fv.WorkerStatus, &fv.WorkerStatusAt,
+			&fv.LastMovedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan fleet vehicle: %w", err)
 		}

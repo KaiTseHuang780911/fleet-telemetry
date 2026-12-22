@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import type { WorkerStatusValue } from '../api/types';
-import { declaredSilenceTitle, silenceIsDeclared, statusLabel } from './status';
+import type { FleetVehicle, Position, WorkerStatusValue } from '../api/types';
+import { declaredSilenceTitle, motionOf, silenceIsDeclared, statusLabel } from './status';
 
 describe('statusLabel', () => {
   it('spells every status as something a dispatcher reads, not as the wire value', () => {
@@ -71,5 +71,85 @@ describe('declaredSilenceTitle', () => {
     // The word "lost" appears as the thing being denied. A dispatcher reading
     // only the tooltip has to come away knowing this is not a fault.
     expect(title).toContain('not lost');
+  });
+});
+
+/**
+ * Moving status, slice 7d — ADR-014 §5.
+ *
+ * The server decides what "moving" means; this decides how to read its answer.
+ * The case worth testing hardest is the boundary between "moving now" and
+ * "parked", because it is a timestamp comparison rather than a flag and a
+ * wrong inequality would report every parked vehicle as in motion.
+ */
+
+const AT = '2026-12-22T12:00:00.000Z';
+
+function position(recordedAt: string): Position {
+  return {
+    reading_id: '01a28667-80c7-709f-9671-54936045ff3d',
+    vehicle_id: '11111111-1111-7111-8111-111111111111',
+    recorded_at: recordedAt,
+    received_at: recordedAt,
+    lat: 49.05915,
+    lon: -122.7809,
+  };
+}
+
+function row(latest: Position | null, lastMovedAt: string | null): FleetVehicle {
+  return {
+    id: '11111111-1111-7111-8111-111111111111',
+    external_id: 'device-a',
+    label: 'device-a',
+    created_at: '2026-09-16T00:00:00Z',
+    last_reported_at: latest?.recorded_at ?? null,
+    latest,
+    worker_status: null,
+    worker_status_at: null,
+    last_moved_at: lastMovedAt,
+  };
+}
+
+describe('motionOf', () => {
+  it('is moving when the newest fix is itself a moving one', () => {
+    // Same positions row on both sides, so the two timestamps are the same
+    // instant. This is what "travelling" means in ADR-014 §5.
+    expect(motionOf(row(position(AT), AT))).toEqual({ kind: 'moving' });
+  });
+
+  it('is still when the vehicle moved earlier but its newest fix did not', () => {
+    const moved = '2026-12-22T09:30:00.000Z';
+    expect(motionOf(row(position(AT), moved))).toEqual({ kind: 'still', since: moved });
+  });
+
+  it('compares instants, not strings', () => {
+    // The same moment with a different offset. Postgres serialises timestamptz
+    // in the session's zone, and the two laterals are free to render the same
+    // instant differently; a string comparison would call this parked.
+    expect(motionOf(row(position('2026-12-22T12:00:00.000Z'), '2026-12-22T04:00:00.000-08:00'))).toEqual({
+      kind: 'moving',
+    });
+  });
+
+  it('is long-still when nothing moving falls inside the horizon', () => {
+    // The server returns null for both "never moved" and "not moved lately",
+    // and the screen must not invent a duration for either.
+    expect(motionOf(row(position(AT), null))).toEqual({ kind: 'long-still' });
+  });
+
+  it('is unknown, not stationary, for a vehicle with no fixes', () => {
+    // A registered device that has never uploaded has not been observed to be
+    // still — it has not been observed at all. Reporting it as stationary is
+    // the same conflation ADR-014's Context complains about.
+    expect(motionOf(row(null, null))).toEqual({ kind: 'unknown' });
+  });
+
+  it('does not read the device’s own motion_state', () => {
+    // ADR-014 §5: the device's motionFrom uses 0.5 and 2.5 m/s against the
+    // server's 1.0, so a fix at 0.7 m/s is "walking" there and stationary here.
+    // The moment anything depends on it the two disagree by construction, which
+    // is the failure ADR-012 was written about.
+    const driving: Position = { ...position(AT), motion_state: 'driving', speed_mps: 14 };
+    expect(motionOf(row(driving, null))).toEqual({ kind: 'long-still' });
   });
 });

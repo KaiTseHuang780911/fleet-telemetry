@@ -133,10 +133,11 @@ func TestResponseJSONKeys(t *testing.T) {
 				Latest:         ptr(populatedPosition()),
 				WorkerStatus:   ptr(store.StatusPrivacy),
 				WorkerStatusAt: ptr(time.Now().UTC()),
+				LastMovedAt:    ptr(time.Now().UTC()),
 			},
 			want: []string{
-				"created_at", "external_id", "id", "label", "last_reported_at", "latest",
-				"worker_status", "worker_status_at",
+				"created_at", "external_id", "id", "label", "last_moved_at",
+				"last_reported_at", "latest", "worker_status", "worker_status_at",
 			},
 		},
 		{
@@ -224,8 +225,12 @@ func TestResponseJSONKeys(t *testing.T) {
 				Current:      &CurrentWorkerStatus{Status: "working", Lat: ptr(49.28), Lon: ptr(-123.12)},
 				QueueDepth:   ptr(0),
 				QueueDepthAt: ptr(time.Now()),
+				LastMovedAt:  ptr(time.Now()),
 			},
-			want: []string{"current", "queue_depth", "queue_depth_at", "vehicle_id"},
+			want: []string{
+				"current", "last_moved_at", "movement_horizon_s", "queue_depth",
+				"queue_depth_at", "vehicle_id",
+			},
 		},
 		{
 			name:  "CurrentWorkerStatus (nested in the above)",
@@ -301,8 +306,8 @@ func TestOptionalKeysVanishWhenEmpty(t *testing.T) {
 			// the dashboard's `worker_status === null` check compile cleanly and
 			// never match.
 			want: []string{
-				"created_at", "external_id", "id", "label", "last_reported_at", "latest",
-				"worker_status", "worker_status_at",
+				"created_at", "external_id", "id", "label", "last_moved_at",
+				"last_reported_at", "latest", "worker_status", "worker_status_at",
 			},
 			optional: nil,
 		},
@@ -326,9 +331,17 @@ func TestOptionalKeysVanishWhenEmpty(t *testing.T) {
 			// and a consumer has to be able to see that key to ask the
 			// question. An omitempty here would make "never declared" and "the
 			// server is older than this field" the same wire bytes.
-			name:     "WorkerStatusResponse keeps current and the queue depth as null",
-			value:    WorkerStatusResponse{},
-			want:     []string{"current", "queue_depth", "queue_depth_at", "vehicle_id"},
+			name:  "WorkerStatusResponse keeps current, the queue depth and last_moved_at as null",
+			value: WorkerStatusResponse{},
+			// last_moved_at is null for every vehicle that has not moved inside
+			// the horizon, which is the normal state of a parked fleet — so a
+			// dropped key would make the dashboard's null check compile and
+			// never match. movement_horizon_s is not a pointer and is always
+			// present, because a null last_moved_at cannot be read without it.
+			want: []string{
+				"current", "last_moved_at", "movement_horizon_s", "queue_depth",
+				"queue_depth_at", "vehicle_id",
+			},
 			optional: nil,
 		},
 		{

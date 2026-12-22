@@ -9,7 +9,7 @@ import {
   formatSpeed,
   freshnessOf,
 } from '../format';
-import { declaredSilenceTitle, silenceIsDeclared, statusLabel } from './status';
+import { declaredSilenceTitle, motionOf, silenceIsDeclared, statusLabel } from './status';
 
 /**
  * The fleet board: every vehicle and where it last was.
@@ -86,7 +86,9 @@ function FleetTable({ vehicles }: { vehicles: FleetVehicle[] }): React.JSX.Eleme
           <th>Speed</th>
           <th>Accuracy</th>
           <th>Battery</th>
-          <th>Motion</th>
+          {/* "Moving", not "Motion": the old column showed the device's own
+              coarse label, this one answers a yes/no the server decided. */}
+          <th>Moving</th>
         </tr>
       </thead>
       <tbody>
@@ -96,6 +98,43 @@ function FleetTable({ vehicles }: { vehicles: FleetVehicle[] }): React.JSX.Eleme
       </tbody>
     </table>
   );
+}
+
+/**
+ * Whether the vehicle is moving, from the server's reading of the position
+ * stream — ADR-014 §5.
+ *
+ * Four outcomes, not two, because "stationary" hides the difference between a
+ * vehicle parked ten minutes ago and one that has not moved for longer than the
+ * server looks back. The first is a worker on a job; the second is the shape
+ * that ADR-014 §6's backstop exists to close.
+ */
+function MotionCell({ vehicle, now }: { vehicle: FleetVehicle; now: Date }): React.JSX.Element {
+  const motion = motionOf(vehicle);
+
+  switch (motion.kind) {
+    case 'moving':
+      return <td className="moving">moving</td>;
+    case 'still':
+      return (
+        <td className="still">
+          still <span className="still-since">{formatAge(motion.since, now)}</span>
+        </td>
+      );
+    case 'long-still':
+      // Deliberately not a duration. The server stops looking at its horizon,
+      // so any number here would be invented — and this is precisely the row a
+      // dispatcher must not be given false precision about.
+      return (
+        <td className="still" title="No movement within the window the server looks back over.">
+          still, a while
+        </td>
+      );
+    case 'unknown':
+      // Unreachable from VehicleRow, which renders the "no fixes yet" span
+      // instead, but motionOf is a total function and this keeps it one.
+      return <td className="never">unknown</td>;
+  }
 }
 
 function VehicleRow({
@@ -161,7 +200,13 @@ function VehicleRow({
           <td>{formatSpeed(latest.speed_mps)}</td>
           <td>{formatAccuracy(latest.accuracy_m)}</td>
           <td>{formatBattery(latest.battery_pct)}</td>
-          <td>{latest.motion_state ?? '—'}</td>
+          {/* The server's answer, not the device's. This cell used to render
+              `latest.motion_state`, which ADR-014 §5 forbids anything from
+              depending on: its thresholds are 0.5 and 2.5 m/s against the
+              server's 1.0, so a fix at 0.7 m/s is "walking" there and
+              stationary here. A dispatcher reading the cell was depending on
+              it. The column still exists; the source changed. */}
+          <MotionCell vehicle={vehicle} now={now} />
         </>
       )}
     </tr>

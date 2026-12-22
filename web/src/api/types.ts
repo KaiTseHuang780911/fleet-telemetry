@@ -76,6 +76,22 @@ export interface FleetVehicle extends Vehicle {
    */
   worker_status: WorkerStatusValue | null;
   worker_status_at: Timestamp | null;
+  /**
+   * The newest fix inside the server's movement horizon that exceeded the
+   * still-speed gate — ADR-014 §5's moving status.
+   *
+   * Null means "has not moved inside the horizon", which deliberately covers
+   * both "never moved" and "not moved lately"; the horizon is served on
+   * `/v1/vehicles/{id}/status` as `movement_horizon_s`. Compare it against
+   * `latest.recorded_at` to decide whether the vehicle is moving *now*: equal
+   * means the newest fix is itself a moving one.
+   *
+   * This is the server's answer, not the device's. `Position.motion_state` is
+   * the device's and ADR-014 §5 forbids anything depending on it — its
+   * thresholds are 0.5 and 2.5 m/s against the server's 1.0, so the two
+   * disagree by construction.
+   */
+  last_moved_at: Timestamp | null;
 }
 
 /** A single reading. Every optional field here is a sensor that may be absent. */

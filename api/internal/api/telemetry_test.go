@@ -44,6 +44,12 @@ type fakeStore struct {
 
 	snapshot store.WorkerStatusSnapshot
 	snapErr  error
+
+	// movementGates records every gate set MovementFor was handed, so a test
+	// can assert the server passes derivation's thresholds through rather than
+	// a zero value. lastMovedAt is what MovementFor answers with.
+	movementGates []store.MovementGates
+	lastMovedAt   *time.Time
 }
 
 func (f *fakeStore) Ping(context.Context) error { return f.pingErr }
@@ -93,8 +99,17 @@ func (f *fakeStore) DetailReconciliation(context.Context, time.Time, time.Time, 
 	return store.ReconciliationDetail{}, nil
 }
 
-func (f *fakeStore) LatestPerVehicle(context.Context) ([]store.FleetVehicle, error) {
+func (f *fakeStore) LatestPerVehicle(context.Context, store.MovementGates) ([]store.FleetVehicle, error) {
 	return nil, nil
+}
+
+func (f *fakeStore) MovementFor(_ context.Context, id uuid.UUID, g store.MovementGates) (store.Movement, error) {
+	// Recorded rather than ignored: TestServerMovementGatesMatchDerivation
+	// reads these back to prove the handler passes derivation's gates through
+	// rather than a zero value, which would report every stationary fix as
+	// movement.
+	f.movementGates = append(f.movementGates, g)
+	return store.Movement{VehicleID: id, LastMovedAt: f.lastMovedAt}, nil
 }
 
 func (f *fakeStore) InsertWorkerStatusEvents(_ context.Context, events []store.WorkerStatusEvent) (int, error) {

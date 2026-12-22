@@ -57,7 +57,7 @@ func TestFleetLatestReturnsTheNewestPositionNotAnArbitraryOne(t *testing.T) {
 	newest := reportAt(t, s, ctx, v, base.Add(30*time.Minute), 49.3, -123.3)
 	reportAt(t, s, ctx, v, base.Add(10*time.Minute), 49.2, -123.2)
 
-	fleet, err := s.LatestPerVehicle(ctx)
+	fleet, err := s.LatestPerVehicle(ctx, testGates())
 	if err != nil {
 		t.Fatalf("latest per vehicle: %v", err)
 	}
@@ -87,7 +87,7 @@ func TestFleetLatestIncludesAVehicleThatHasNeverReported(t *testing.T) {
 
 	vehicleNamed(t, s, ctx, "device-silent")
 
-	fleet, err := s.LatestPerVehicle(ctx)
+	fleet, err := s.LatestPerVehicle(ctx, testGates())
 	if err != nil {
 		t.Fatalf("latest per vehicle: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestFleetLatestOrdersMostRecentlyActiveFirstAndSilentLast(t *testing.T) {
 	reportAt(t, s, ctx, stale, now.Add(-6*time.Hour), 49.1, -123.1)
 	reportAt(t, s, ctx, fresh, now.Add(-2*time.Minute), 49.2, -123.2)
 
-	fleet, err := s.LatestPerVehicle(ctx)
+	fleet, err := s.LatestPerVehicle(ctx, testGates())
 	if err != nil {
 		t.Fatalf("latest per vehicle: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestFleetLatestDoesNotAttributeOneVehiclesPositionToAnother(t *testing.T) {
 	wantA := reportAt(t, s, ctx, a, now.Add(-20*time.Minute), 49.1, -123.1)
 	wantB := reportAt(t, s, ctx, b, now.Add(-1*time.Minute), 50.5, -120.5)
 
-	fleet, err := s.LatestPerVehicle(ctx)
+	fleet, err := s.LatestPerVehicle(ctx, testGates())
 	if err != nil {
 		t.Fatalf("latest per vehicle: %v", err)
 	}
@@ -180,7 +180,7 @@ func TestFleetLatestOnAnEmptyFleetIsAnEmptySliceNotNil(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 
-	fleet, err := s.LatestPerVehicle(ctx)
+	fleet, err := s.LatestPerVehicle(ctx, testGates())
 	if err != nil {
 		t.Fatalf("latest per vehicle: %v", err)
 	}
@@ -205,7 +205,7 @@ func TestFleetLatestLeavesWorkerStatusNilWhenNoneWasDeclared(t *testing.T) {
 	v := vehicleNamed(t, s, ctx, "device-a")
 	reportAt(t, s, ctx, v, time.Now().UTC().Add(-time.Hour), 49.1, -123.1)
 
-	fleet, err := s.LatestPerVehicle(ctx)
+	fleet, err := s.LatestPerVehicle(ctx, testGates())
 	if err != nil {
 		t.Fatalf("latest per vehicle: %v", err)
 	}
@@ -240,7 +240,7 @@ func TestFleetLatestReportsTheNewestDeclaredStatus(t *testing.T) {
 		t.Fatalf("insert status events: %v", err)
 	}
 
-	fleet, err := s.LatestPerVehicle(ctx)
+	fleet, err := s.LatestPerVehicle(ctx, testGates())
 	if err != nil {
 		t.Fatalf("latest per vehicle: %v", err)
 	}
@@ -288,7 +288,7 @@ func TestFleetLatestOrdersWorkerStatusByRecordedAtNotReceivedAt(t *testing.T) {
 		t.Fatalf("insert status events: %v", err)
 	}
 
-	fleet, err := s.LatestPerVehicle(ctx)
+	fleet, err := s.LatestPerVehicle(ctx, testGates())
 	if err != nil {
 		t.Fatalf("latest per vehicle: %v", err)
 	}
@@ -322,7 +322,7 @@ func TestFleetLatestDoesNotAttributeOneWorkersStatusToAnother(t *testing.T) {
 		t.Fatalf("insert status events: %v", err)
 	}
 
-	fleet, err := s.LatestPerVehicle(ctx)
+	fleet, err := s.LatestPerVehicle(ctx, testGates())
 	if err != nil {
 		t.Fatalf("latest per vehicle: %v", err)
 	}

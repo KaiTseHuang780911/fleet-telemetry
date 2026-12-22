@@ -12,6 +12,11 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
 
+	// derive, for its default gates only. ADR-014 §5 makes the movement
+	// thresholds the detector's own, so the honest import is the package that
+	// owns them rather than a second literal copy here. No cycle: derive
+	// imports store, and nothing imports api.
+	"github.com/KaiTseHuang780911/fleet-telemetry/api/internal/derive"
 	"github.com/KaiTseHuang780911/fleet-telemetry/api/internal/ingest"
 	"github.com/KaiTseHuang780911/fleet-telemetry/api/internal/store"
 )
@@ -37,7 +42,8 @@ type Store interface {
 	WorkerStatusFor(ctx context.Context, vehicleID uuid.UUID) (store.WorkerStatusSnapshot, error)
 	SummariseReconciliation(ctx context.Context, from, to time.Time) (store.ReconciliationSummary, error)
 	DetailReconciliation(ctx context.Context, from, to time.Time, limit int) (store.ReconciliationDetail, error)
-	LatestPerVehicle(ctx context.Context) ([]store.FleetVehicle, error)
+	LatestPerVehicle(ctx context.Context, g store.MovementGates) ([]store.FleetVehicle, error)
+	MovementFor(ctx context.Context, vehicleID uuid.UUID, g store.MovementGates) (store.Movement, error)
 }
 
 // Server holds handler dependencies.
@@ -51,6 +57,12 @@ type Server struct {
 	// honest answer for the tests that construct a Server over a stub store.
 	// See docs/adr/019-demo-data-isolation.md.
 	databaseName string
+
+	// movement is the gate set every movement read uses. It must equal the
+	// derivation config's StillSpeedMps and MaxAccuracyM — ADR-014 §5 forbids a
+	// new constant here, and ADR-012 is the record of what a second set costs.
+	// WithMovementGates is how main.go passes derivation's own values in.
+	movement store.MovementGates
 }
 
 // Option customises a Server at construction.
@@ -69,8 +81,31 @@ func WithDatabaseName(name string) Option {
 	return func(s *Server) { s.databaseName = name }
 }
 
+// WithMovementGates sets the thresholds movement reads apply. Omitted, the
+// server falls back to the same defaults derivation uses, so a caller that
+// forgets gets the correct answer rather than a zero-valued one — a zero
+// StillSpeedMps would report every stationary fix as movement, and a zero
+// horizon would report none at all.
+func WithMovementGates(g store.MovementGates) Option {
+	return func(s *Server) { s.movement = g }
+}
+
 func NewServer(s Store, w Enqueuer, logger *slog.Logger, opts ...Option) *Server {
-	srv := &Server{store: s, writer: w, logger: logger}
+	srv := &Server{
+		store:  s,
+		writer: w,
+		logger: logger,
+		// Defaults, overridable by WithMovementGates. Read from
+		// derive.DefaultConfig rather than written as 1 and 50 here: ADR-014 §5
+		// says moving status introduces no new constant, and a literal in this
+		// file would be exactly that — a second copy, free to drift, that no
+		// test comparing the two configs would ever see.
+		movement: store.MovementGates{
+			StillSpeedMps: derive.DefaultConfig().StillSpeedMps,
+			MaxAccuracyM:  derive.DefaultConfig().MaxAccuracyM,
+			Horizon:       store.DefaultMovementHorizon,
+		},
+	}
 	for _, opt := range opts {
 		opt(srv)
 	}

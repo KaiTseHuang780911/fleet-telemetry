@@ -164,6 +164,19 @@ td {
   font-size: 13px;
 }
 
+/* Moving status (slice 7d). Movement is the live, consequential state on this
+   board, so it takes --text; stillness is the resting case and sits back at
+   --muted. No new colour: the hue budget on this screen was already spent, and
+   neither state is a fault. */
+.moving { color: var(--text); }
+
+.still {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.still-since { color: var(--muted); }
+
 .never,
 .empty {
   color: var(--muted);

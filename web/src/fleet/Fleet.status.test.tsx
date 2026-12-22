@@ -39,6 +39,7 @@ function vehicle(overrides: Partial<FleetVehicle> = {}): FleetVehicle {
     latest: null,
     worker_status: null,
     worker_status_at: null,
+    last_moved_at: null,
     ...overrides,
   };
 }
@@ -191,7 +192,9 @@ describe('the fleet board Status column', () => {
       'Speed',
       'Accuracy',
       'Battery',
-      'Motion',
+      // "Moving", renamed from "Motion" in 7d when the source changed from the
+      // device's coarse label to the server's own reading. ADR-014 §5.
+      'Moving',
     ]);
   });
 
@@ -229,5 +232,71 @@ describe('every status reaches the board', () => {
     const cell = row('11111111-1111-7111-8111-111111111111').querySelector('.status');
     expect(cell).not.toBeNull();
     expect(cell?.textContent).toContain(label);
+  });
+});
+
+/**
+ * The Moving column, slice 7d.
+ *
+ * The cell that used to render the device's own `motion_state` now renders the
+ * server's reading of the position stream. ADR-014 §5 is explicit that the
+ * device's label must not be what anything depends on, and a dispatcher reading
+ * the cell was depending on it.
+ */
+describe('the fleet board Moving column', () => {
+  const FIX_AT = new Date(Date.now() - 60 * 1000).toISOString();
+
+  function withFix(lastMovedAt: string | null): FleetVehicle {
+    return vehicle({
+      last_reported_at: FIX_AT,
+      last_moved_at: lastMovedAt,
+      latest: {
+        reading_id: '01a28667-80c7-709f-9671-54936045ff3d',
+        vehicle_id: '11111111-1111-7111-8111-111111111111',
+        recorded_at: FIX_AT,
+        received_at: FIX_AT,
+        lat: 49.05915,
+        lon: -122.7809,
+        motion_state: 'driving',
+        speed_mps: 14,
+      },
+    });
+  }
+
+  it('says moving when the newest fix is a moving one', async () => {
+    await renderFleet([withFix(FIX_AT)]);
+    const tr = row('11111111-1111-7111-8111-111111111111');
+    expect(within(tr).getByText('moving')).toBeDefined();
+  });
+
+  it('says how long a parked vehicle has been parked', async () => {
+    const moved = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
+    await renderFleet([withFix(moved)]);
+    const tr = row('11111111-1111-7111-8111-111111111111');
+    expect(tr.querySelector('.still')).not.toBeNull();
+    expect(tr.querySelector('.still-since')?.textContent).toMatch(/3h ago/);
+  });
+
+  it('invents no duration past the server’s horizon', async () => {
+    await renderFleet([withFix(null)]);
+    const tr = row('11111111-1111-7111-8111-111111111111');
+    const cell = tr.querySelector('.still');
+    // The server stops looking at its horizon, so any number here would be
+    // made up — and this is exactly the row a dispatcher must not be given
+    // false precision about.
+    expect(cell?.textContent).toBe('still, a while');
+    expect(cell?.textContent).not.toMatch(/\d/);
+    expect(cell?.getAttribute('title')).toMatch(/window the server looks back/);
+  });
+
+  it('ignores the device’s own motion_state entirely', async () => {
+    // The fixture's latest fix says motion_state "driving" at 14 m/s, and the
+    // server reports no movement inside the horizon. The server wins. If this
+    // ever renders "driving", §5's ban has been quietly undone and the board is
+    // back to reading a detector whose thresholds are 0.5 and 2.5 against the
+    // server's 1.0.
+    await renderFleet([withFix(null)]);
+    const tr = row('11111111-1111-7111-8111-111111111111');
+    expect(within(tr).queryByText('driving')).toBeNull();
   });
 });

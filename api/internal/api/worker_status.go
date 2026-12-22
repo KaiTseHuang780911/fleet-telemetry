@@ -40,6 +40,23 @@ type WorkerStatusResponse struct {
 	// read from an offline-first system is provisional.
 	QueueDepth   *int       `json:"queue_depth"`
 	QueueDepthAt *time.Time `json:"queue_depth_at"`
+
+	// LastMovedAt is the newest fix inside the movement horizon that exceeded
+	// the still-speed gate — ADR-014 §5's moving status, served beside the
+	// declared status rather than on its own endpoint because the question
+	// worth asking is about the two together. "Working and has not moved in six
+	// hours" is the ADR's §6 case; neither axis says it alone.
+	//
+	// Null for a vehicle that has not moved inside the horizon, which is both
+	// "never moved" and "not moved lately". Read it against MovementHorizonS,
+	// which is served alongside precisely so a client is not left guessing what
+	// a null means.
+	LastMovedAt *time.Time `json:"last_moved_at"`
+
+	// MovementHorizonS bounds the question last_moved_at answers. Published
+	// because a null is otherwise uninterpretable: "has not moved" is only
+	// meaningful with "...within this much time".
+	MovementHorizonS int64 `json:"movement_horizon_s"`
 }
 
 // CurrentWorkerStatus is the newest status a worker declared.
@@ -89,10 +106,26 @@ func (s *Server) handleVehicleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A second round trip rather than a join, deliberately: this is one vehicle
+	// and the two questions have different shapes — the status is a lateral off
+	// vehicles, the movement is a bounded backwards scan of positions. The
+	// fleet board, which answers both for every vehicle at once, does join them
+	// (LatestPerVehicle) because there N+1 is the thing to avoid. Here N is 1.
+	move, err := s.store.MovementFor(r.Context(), vehicleID, s.movement)
+	if err != nil {
+		// Not ErrVehicleNotFound: the status read above already proved the
+		// vehicle exists, so anything arriving here is a real failure.
+		s.logger.Error("movement", "vehicle_id", vehicleID, "err", err)
+		writeError(w, http.StatusInternalServerError, "could not read movement")
+		return
+	}
+
 	body := WorkerStatusResponse{
-		VehicleID:    snap.VehicleID,
-		QueueDepth:   snap.QueueDepth,
-		QueueDepthAt: snap.QueueDepthAt,
+		VehicleID:        snap.VehicleID,
+		QueueDepth:       snap.QueueDepth,
+		QueueDepthAt:     snap.QueueDepthAt,
+		LastMovedAt:      move.LastMovedAt,
+		MovementHorizonS: int64(s.movement.Horizon.Seconds()),
 	}
 	if c := snap.Current; c != nil {
 		body.Current = &CurrentWorkerStatus{

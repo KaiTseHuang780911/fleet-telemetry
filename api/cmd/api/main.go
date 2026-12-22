@@ -154,6 +154,24 @@ func deriveConfig() derive.Config {
 	return cfg
 }
 
+// movementGates derives the API's movement thresholds from derivation's own
+// config, so the two cannot be configured apart.
+//
+// Reading them from deriveConfig() rather than from their own environment
+// variables is the point. ADR-014 §5 forbids a new constant here, and a
+// MOVEMENT_STILL_SPEED_MPS would be exactly that — one a deployment could set
+// to a different value than DERIVE_STILL_SPEED_MPS, giving the fleet board and
+// the stop detector two different opinions about what moving means. The horizon
+// is new, because it answers a question derivation does not ask.
+func movementGates() store.MovementGates {
+	cfg := deriveConfig()
+	return store.MovementGates{
+		StillSpeedMps: cfg.StillSpeedMps,
+		MaxAccuracyM:  cfg.MaxAccuracyM,
+		Horizon:       envDuration("MOVEMENT_HORIZON_MS", store.DefaultMovementHorizon),
+	}
+}
+
 // run holds the real logic so that every failure path can return an error
 // rather than calling os.Exit. Go idiom: main() stays trivial, which keeps the
 // body testable and guarantees deferred cleanup actually runs — os.Exit skips
@@ -222,8 +240,9 @@ func run(logger *slog.Logger) error {
 
 	addr := ":" + envOr("PORT", "8080")
 	srv := &http.Server{
-		Addr:    addr,
-		Handler: api.NewServer(st, writer, logger, api.WithDatabaseName(dbName)).Routes(),
+		Addr: addr,
+		Handler: api.NewServer(st, writer, logger, api.WithDatabaseName(dbName),
+			api.WithMovementGates(movementGates())).Routes(),
 		// Without these, a slow or hostile client can hold a connection open
 		// indefinitely. net/http has no default timeouts, which is the single
 		// most common way a Go service falls over in production.

@@ -13,7 +13,46 @@
  * understands, so declared silence takes the alarm off and says why instead.
  */
 
-import type { WorkerStatusValue } from '../api/types';
+import type { FleetVehicle, WorkerStatusValue } from '../api/types';
+
+/**
+ * What the position stream says about a vehicle's motion — ADR-014 §5.
+ *
+ * Four cases rather than the two the ADR names (`stationary`, `travelling`),
+ * because the two it names are not separable from the two ways the answer can
+ * be absent. A vehicle with no fixes at all and a vehicle parked since Tuesday
+ * are both "stationary", and telling a dispatcher they are the same thing is
+ * the mistake this whole phase is about.
+ */
+export type Motion =
+  | { kind: 'moving' }
+  /** Last moved at a known time inside the horizon. */
+  | { kind: 'still'; since: string }
+  /** Has fixes, but none of them moving inside the horizon. */
+  | { kind: 'long-still' }
+  /** No usable position at all. Not "stationary" — unknown. */
+  | { kind: 'unknown' };
+
+/**
+ * Reads motion from a board row.
+ *
+ * `moving` is `last_moved_at` equal to the newest fix's `recorded_at`: the most
+ * recent thing we heard was itself movement. Both values come from the same
+ * `positions` row when that is true, so the comparison is exact rather than a
+ * tolerance — but it is made on parsed milliseconds rather than on the strings,
+ * because equal instants with different serialisations would otherwise read as
+ * a parked vehicle.
+ */
+export function motionOf(v: FleetVehicle): Motion {
+  if (v.latest === null) return { kind: 'unknown' };
+  if (v.last_moved_at === null) return { kind: 'long-still' };
+
+  const moved = new Date(v.last_moved_at).getTime();
+  const newest = new Date(v.latest.recorded_at).getTime();
+  if (moved >= newest) return { kind: 'moving' };
+
+  return { kind: 'still', since: v.last_moved_at };
+}
 
 /**
  * The word shown in the Status column.
