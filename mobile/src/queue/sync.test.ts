@@ -478,3 +478,93 @@ describe('a long outage', () => {
     expect(dropped.length).toBeGreaterThan(0);
   });
 });
+
+describe('flush', () => {
+  /** A transport whose first send hangs until released. */
+  class GatedTransport extends FakeTransport {
+    private open: () => void = () => {};
+    private gate: Promise<void> | null = new Promise((resolve) => {
+      this.open = resolve;
+    });
+    failFirst = false;
+
+    release(): void {
+      this.open();
+    }
+
+    override async send(deviceId: string, items: OutboxItem[]): Promise<SendOutcome> {
+      if (this.gate) {
+        const gate = this.gate;
+        this.gate = null;
+        this.sent.push(items);
+        await gate;
+        if (this.failFirst) throw new Error('socket closed');
+        return { kind: 'accepted', acceptedIds: items.map((i) => i.id), rejectedIds: [] };
+      }
+      return super.send(deviceId, items);
+    }
+  }
+
+  async function midDrain(transport: GatedTransport) {
+    const made = makeEngine({}, { transport });
+    await made.engine.enqueue([makeItem()]);
+    const running = made.engine.drain();
+    // Wait for the first send to be under way, so its batch is already fixed.
+    while (transport.sent.length === 0) await Promise.resolve();
+    return { ...made, running };
+  }
+
+  // The defect: going into privacy mode while the 30 s drain was running gave
+  // up at once, and GPS stopped with the announcement still queued.
+  it('waits for a running drain, then sends what was queued behind it', async () => {
+    const transport = new GatedTransport();
+    const { engine, store, running } = await midDrain(transport);
+
+    const announcement = makeItem({ kind: 'status_event' });
+    await engine.enqueue([announcement]);
+    const flushing = engine.flush();
+    transport.release();
+
+    const result = await flushing;
+    await running;
+    expect(result.error).toBeNull();
+    expect(at(transport.sent, 1, 'sent batches').map((i) => i.id)).toEqual([announcement.id]);
+    expect(await store.count()).toBe(0);
+  });
+
+  it('makes its own attempt when the running drain throws', async () => {
+    const transport = new GatedTransport();
+    transport.failFirst = true;
+    const { engine, store, running } = await midDrain(transport);
+    const observed = expect(running).rejects.toThrow('socket closed');
+
+    const flushing = engine.flush();
+    transport.release();
+
+    await observed;
+    expect((await flushing).error).toBeNull();
+    expect(await store.count()).toBe(0);
+  });
+
+  it('sends every batch of a backlog', async () => {
+    const { engine, store, transport } = makeEngine({ batchSize: 2 });
+    await engine.enqueue([makeItem(), makeItem(), makeItem(), makeItem(), makeItem()]);
+
+    await engine.flush();
+
+    expect(transport.sent).toHaveLength(3);
+    expect(await store.count()).toBe(0);
+  });
+
+  it('stops at the first failure instead of looping', async () => {
+    const transport = new FakeTransport().queue({ kind: 'unavailable', reason: 'offline' });
+    const { engine, store } = makeEngine({}, { transport });
+    await engine.enqueue([makeItem()]);
+
+    const result = await engine.flush();
+
+    expect(result.error).not.toBeNull();
+    expect(transport.sent).toHaveLength(1);
+    expect(await store.count()).toBe(1);
+  });
+});

@@ -320,27 +320,19 @@ export default function App() {
   /**
    * Drain until the queue is empty, for a privacy declaration.
    *
-   * A loop rather than one `runDrain`, because `SyncEngine.drain()` sends a
-   * single batch by design and a status event enqueued behind a backlog would
-   * not be in it. A worker who has been offline for a day and then goes into
-   * privacy mode is exactly the case where the announcement matters most and
-   * the first batch is all positions.
+   * `flush` rather than one `runDrain`: a single drain sends one batch, and a
+   * status event queued behind a day-long backlog would not be in it. It also
+   * waits out a drain that is already running instead of giving up.
    *
-   * `declare` bounds the whole thing with a deadline and stops GPS regardless,
-   * so this is allowed to keep running after it is abandoned — it is still
-   * draining a queue the app wants drained either way. It terminates on an
-   * empty queue or on the first error; a `remaining` that does not fall would
-   * loop forever, so the error check is what makes it finite.
+   * `declare` bounds this with a deadline and stops GPS regardless, so it is
+   * allowed to keep running after it is abandoned — it is still draining a
+   * queue the app wants drained either way.
    */
   const flushOutbox = useCallback(async () => {
     const engine = engineRef.current;
     if (!engine) return;
 
-    for (;;) {
-      const result = await engine.drain();
-      setLastDrain(result);
-      if (result.error !== null || result.remaining === 0 || result.sent === 0) break;
-    }
+    setLastDrain(await engine.flush());
     await refresh();
   }, [refresh]);
 
