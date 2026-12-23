@@ -116,30 +116,35 @@ export function declaredSilenceTitle(label: string, age: string): string {
 }
 
 /**
- * Whether this status was inferred by the server rather than declared — the
- * backstop in ADR-014 §6 closing a working period nobody ended.
+ * Whether this shift end is waiting for a person to confirm it — the backstop
+ * in ADR-014 §6 closed a working period nobody ended.
  *
- * Takes undefined as well as null for the same reason statusLabel does: an API
- * older than this dashboard omits the key. Unknown authorship must read as the
- * worker's, because that is what every status written before 7e actually was,
- * and marking real declarations as inferred would be the more damaging error.
+ * Both halves are needed. The server also writes `working`, when evidence that
+ * arrived late shows a close was wrong; that restores the worker's own claim,
+ * so there is nothing left to review.
+ *
+ * Unknown authorship reads as the worker's, for the same reason statusLabel
+ * tolerates undefined: an API older than this dashboard omits the key, and
+ * flagging a real declaration would be the more damaging error.
  */
-export function wasInferred(source: StatusSource | null | undefined): boolean {
-  return source === 'server';
+export function needsReview(
+  status: WorkerStatusValue | null | undefined,
+  source: StatusSource | null | undefined,
+): boolean {
+  return status === 'off_shift' && source === 'server';
 }
 
 /**
- * The tooltip on an inferred status.
+ * The tooltip on a shift end that needs review.
  *
- * Says what the server did and, importantly, what it does not know. The
- * timestamp on an inferred close is the last moment the vehicle produced
- * evidence, not the moment the worker stopped — the system does not know that
- * and must not imply it.
+ * `age` is the last evidence of work, not when the worker stopped — the system
+ * does not know that and must not imply it. The last sentence is there because
+ * a phone out of coverage looks identical from here.
  */
-export function inferredStatusTitle(age: string): string {
+export function needsReviewTitle(age: string): string {
   return (
-    `Nobody ended this shift. The server closed it ${age} after the vehicle stopped ` +
-    'moving and reporting, stamped at the last evidence rather than at the moment it ' +
-    'gave up looking. Not a declaration by the worker.'
+    `The worker did not end this shift. The last evidence of work was ${age}, so the server ` +
+    'ended it there. Confirm the real end time with the worker. If their phone was only ' +
+    'offline, the shift reopens once its data arrives.'
   );
 }

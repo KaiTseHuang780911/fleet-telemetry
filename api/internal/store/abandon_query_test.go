@@ -274,3 +274,123 @@ func TestTheReducerPrefersALaterArrivalWhenTwoEventsClaimOneInstant(t *testing.T
 			snap.Current.Status, StatusOffShift)
 	}
 }
+
+// RefutedCloses decides which of the server's own closes to take back. Too
+// eager and yesterday's forgotten shift swallows today; too shy and a worker
+// who was only offline stays closed.
+func TestRefutedCloses(t *testing.T) {
+	const after = DefaultAbandonAfter
+
+	for _, tc := range []struct {
+		name string
+		// late adds whatever arrived after the close, given the closing instant.
+		late func(t *testing.T, s *Store, ctx context.Context, v uuid.UUID, closed time.Time)
+		want bool
+	}{
+		{"nothing arrived", func(*testing.T, *Store, context.Context, uuid.UUID, time.Time) {}, false},
+		{"movement inside the horizon", func(t *testing.T, s *Store, ctx context.Context, v uuid.UUID, closed time.Time) {
+			movedAt(t, s, ctx, v, closed.Add(time.Hour), 13, 10)
+		}, true},
+		{"reports without movement", func(t *testing.T, s *Store, ctx context.Context, v uuid.UUID, closed time.Time) {
+			movedAt(t, s, ctx, v, closed.Add(time.Hour), 0.2, 10)
+		}, false},
+		{"movement too inaccurate to count", func(t *testing.T, s *Store, ctx context.Context, v uuid.UUID, closed time.Time) {
+			movedAt(t, s, ctx, v, closed.Add(time.Hour), 13, 300)
+		}, false},
+		{"driving in the next morning", func(t *testing.T, s *Store, ctx context.Context, v uuid.UUID, closed time.Time) {
+			movedAt(t, s, ctx, v, closed.Add(15*time.Hour), 13, 10)
+		}, false},
+		// Abandoned closes at >= the horizon, so evidence exactly there agrees
+		// with the close. Counting it would reopen and reclose forever.
+		{"movement exactly at the horizon", func(t *testing.T, s *Store, ctx context.Context, v uuid.UUID, closed time.Time) {
+			movedAt(t, s, ctx, v, closed.Add(after), 13, 10)
+		}, false},
+		{"a button press inside the horizon", func(t *testing.T, s *Store, ctx context.Context, v uuid.UUID, closed time.Time) {
+			declare(t, s, ctx, v, StatusOffShift, closed.Add(3*time.Hour))
+		}, true},
+		{"a button press the next day", func(t *testing.T, s *Store, ctx context.Context, v uuid.UUID, closed time.Time) {
+			declare(t, s, ctx, v, StatusOffShift, closed.Add(16*time.Hour))
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testStore(t)
+			ctx := context.Background()
+			base := time.Now().UTC().Add(-48 * time.Hour).Truncate(time.Millisecond)
+			closed := base.Add(time.Hour)
+
+			v := vehicleNamed(t, s, ctx, "device-a")
+			declare(t, s, ctx, v, StatusWorking, base)
+			movedAt(t, s, ctx, v, closed, 13, 10)
+			ev := WorkingVehicle{VehicleID: v, DeclaredAt: base, LastMovedAt: &closed}.AbandonEvent()
+			if _, err := s.InsertWorkerStatusEvents(ctx, []WorkerStatusEvent{ev}); err != nil {
+				t.Fatalf("close: %v", err)
+			}
+			// Another vehicle driving inside the same window must not count.
+			movedAt(t, s, ctx, vehicleNamed(t, s, ctx, "device-b"), closed.Add(time.Hour), 13, 10)
+
+			tc.late(t, s, ctx, v, closed)
+
+			got, err := s.RefutedCloses(ctx, testGates(), after)
+			if err != nil {
+				t.Fatalf("refuted closes: %v", err)
+			}
+			if (len(got) == 1) != tc.want || len(got) > 1 {
+				t.Fatalf("refuted = %v, want refuted=%v", got, tc.want)
+			}
+			if !tc.want {
+				return
+			}
+			if got[0].VehicleID != v || !got[0].ClosedAt.Equal(closed) {
+				t.Errorf("got %+v, want vehicle %s closed at %v", got[0], v, closed)
+			}
+
+			// Once withdrawn it is settled, or every sweep would withdraw it again.
+			if _, err := s.InsertWorkerStatusEvents(ctx, []WorkerStatusEvent{got[0].ReopenEvent()}); err != nil {
+				t.Fatalf("reopen: %v", err)
+			}
+			again, err := s.RefutedCloses(ctx, testGates(), after)
+			if err != nil {
+				t.Fatalf("refuted closes after reopening: %v", err)
+			}
+			if len(again) != 0 {
+				t.Errorf("still refuted after reopening: %v", again)
+			}
+		})
+	}
+}
+
+// The board already reads correctly here, because the worker's own off_shift is
+// newest. The history does not, and a timesheet reads the history.
+func TestARefutedCloseIsWithdrawnEvenBehindANewerStatus(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	base := time.Now().UTC().Add(-48 * time.Hour).Truncate(time.Millisecond)
+
+	v := vehicleNamed(t, s, ctx, "device-a")
+	declare(t, s, ctx, v, StatusWorking, base)
+	ev := WorkingVehicle{VehicleID: v, DeclaredAt: base}.AbandonEvent()
+	if _, err := s.InsertWorkerStatusEvents(ctx, []WorkerStatusEvent{ev}); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	movedAt(t, s, ctx, v, base.Add(2*time.Hour), 13, 10)
+	declare(t, s, ctx, v, StatusOffShift, base.Add(9*time.Hour))
+
+	got, err := s.RefutedCloses(ctx, testGates(), DefaultAbandonAfter)
+	if err != nil {
+		t.Fatalf("refuted closes: %v", err)
+	}
+	if len(got) != 1 || !got[0].EvidenceAt.Equal(base.Add(2*time.Hour)) {
+		t.Fatalf("got %v, want one close refuted by the movement at +2h", got)
+	}
+	if _, err := s.InsertWorkerStatusEvents(ctx, []WorkerStatusEvent{got[0].ReopenEvent()}); err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	// The worker's word still stands as the current status.
+	snap, err := s.WorkerStatusFor(ctx, v)
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if snap.Current.Status != StatusOffShift || snap.Current.Source != SourceWorker {
+		t.Errorf("current = %s from %s, want the worker's off_shift", snap.Current.Status, snap.Current.Source)
+	}
+}

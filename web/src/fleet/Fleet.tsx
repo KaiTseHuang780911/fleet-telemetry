@@ -11,11 +11,11 @@ import {
 } from '../format';
 import {
   declaredSilenceTitle,
-  inferredStatusTitle,
   motionOf,
+  needsReview,
+  needsReviewTitle,
   silenceIsDeclared,
   statusLabel,
-  wasInferred,
 } from './status';
 
 /**
@@ -162,8 +162,8 @@ function VehicleRow({
   const declaredAge = formatAge(vehicle.worker_status_at, now);
   const title = declared ? declaredSilenceTitle(label, declaredAge) : freshness;
 
-  // Slice 7e: this status is the backstop's inference, not the worker's word.
-  const inferred = wasInferred(vehicle.worker_status_source);
+  // The backstop ended this shift, not the worker, so a person has to confirm it.
+  const review = needsReview(vehicle.worker_status, vehicle.worker_status_source);
 
   return (
     <tr data-testid={`vehicle-row-${vehicle.id}`}>
@@ -186,7 +186,7 @@ function VehicleRow({
           omits the key rather than sending null. See statusLabel. */}
       <td
         className={vehicle.worker_status == null ? 'status status-none' : 'status'}
-        title={inferred ? inferredStatusTitle(declaredAge) : undefined}
+        title={review ? needsReviewTitle(declaredAge) : undefined}
       >
         {label}
         {/* The "as of" only where it changes the reading. A worker who declared
@@ -198,10 +198,10 @@ function VehicleRow({
             saying it stopped seeing them. A dispatcher deciding whether to
             phone someone needs that, and a timesheet must never bill the
             second as the first. */}
-        {inferred && (
-          <span className="status-inferred" title={inferredStatusTitle(declaredAge)}>
+        {review && (
+          <span className="status-review" title={needsReviewTitle(declaredAge)}>
             {' '}
-            auto
+            needs review
           </span>
         )}
       </td>

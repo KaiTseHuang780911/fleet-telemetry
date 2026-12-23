@@ -19,6 +19,7 @@ import (
 // writes nothing at all when it has nothing to say.
 
 type fakeSweepStore struct {
+	refuted   []store.RefutedClose
 	working   []store.WorkingVehicle
 	listErr   error
 	insertErr error
@@ -28,6 +29,10 @@ type fakeSweepStore struct {
 	seen     map[uuid.UUID]bool
 	inserted []store.WorkerStatusEvent
 	calls    int
+}
+
+func (f *fakeSweepStore) RefutedCloses(context.Context, store.MovementGates, time.Duration) ([]store.RefutedClose, error) {
+	return f.refuted, nil
 }
 
 func (f *fakeSweepStore) VehiclesDeclaredWorking(context.Context, store.MovementGates) ([]store.WorkingVehicle, error) {
@@ -197,5 +202,39 @@ func TestSweepStopsOnACancelledContext(t *testing.T) {
 	// stopping early means stopping cleanly.
 	if len(st.inserted) != 0 {
 		t.Errorf("wrote %d events after cancellation, want 0", len(st.inserted))
+	}
+}
+
+func TestSweepReopensBeforeItCloses(t *testing.T) {
+	now := time.Date(2026, 12, 22, 20, 0, 0, 0, time.UTC)
+	moved := now.Add(-9 * time.Hour)
+	v := workingSince(now.Add(-14*time.Hour), &moved)
+	st := &fakeSweepStore{
+		refuted: []store.RefutedClose{{VehicleID: v.VehicleID, ClosedAt: v.DeclaredAt, EvidenceAt: moved}},
+		working: []store.WorkingVehicle{v},
+	}
+
+	sum, err := NewSweeper(st, store.MovementGates{}, store.DefaultAbandonAfter, quietLogger()).Run(context.Background(), now)
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if sum.Reopened != 1 || sum.Closed != 1 {
+		t.Fatalf("reopened %d and closed %d, want 1 and 1", sum.Reopened, sum.Closed)
+	}
+	// Order matters: closing first would act on a vehicle list that does not yet
+	// know the earlier close was wrong.
+	if st.inserted[0].Status != store.StatusWorking || st.inserted[1].Status != store.StatusOffShift {
+		t.Errorf("wrote %q then %q, want working then off_shift", st.inserted[0].Status, st.inserted[1].Status)
+	}
+}
+
+func TestSweepReportsAFailedReopen(t *testing.T) {
+	st := &fakeSweepStore{
+		refuted:   []store.RefutedClose{{VehicleID: uuid.New(), ClosedAt: time.Now()}},
+		insertErr: errors.New("connection reset"),
+	}
+	_, err := NewSweeper(st, store.MovementGates{}, store.DefaultAbandonAfter, quietLogger()).Run(context.Background(), time.Now())
+	if !errors.Is(err, st.insertErr) {
+		t.Errorf("err = %v, want it to wrap %v", err, st.insertErr)
 	}
 }

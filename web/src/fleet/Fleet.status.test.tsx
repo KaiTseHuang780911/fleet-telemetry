@@ -309,7 +309,7 @@ describe('the fleet board Moving column', () => {
  * themselves unless something says otherwise, and they are not the same fact.
  */
 describe('the fleet board and inferred statuses', () => {
-  it('marks a status the server inferred', async () => {
+  it('marks a shift the server ended as needing review', async () => {
     await renderFleet([
       vehicle({
         worker_status: 'off_shift',
@@ -320,13 +320,13 @@ describe('the fleet board and inferred statuses', () => {
 
     const tr = row('11111111-1111-7111-8111-111111111111');
     expect(within(tr).getByText('off shift')).toBeDefined();
-    const tag = tr.querySelector('.status-inferred');
+    const tag = tr.querySelector('.status-review');
     expect(tag).not.toBeNull();
     // A word, not only a colour or an icon. The critique of this screen found
     // two colour-only encodings already; a third would be worse here, because
     // this one qualifies a payroll fact.
-    expect(tag?.textContent?.trim()).toBe('auto');
-    expect(tag?.getAttribute('title')).toMatch(/Nobody ended this shift/);
+    expect(tag?.textContent?.trim()).toBe('needs review');
+    expect(tag?.getAttribute('title')).toMatch(/did not end this shift/);
   });
 
   it('leaves a status the worker declared unmarked', async () => {
@@ -341,8 +341,18 @@ describe('the fleet board and inferred statuses', () => {
     const tr = row('11111111-1111-7111-8111-111111111111');
     // The control. A tag on every off-shift row would be noise, and noise is
     // how a real signal stops being read.
-    expect(tr.querySelector('.status-inferred')).toBeNull();
+    expect(tr.querySelector('.status-review')).toBeNull();
     expect(within(tr).getByText('off shift')).toBeDefined();
+  });
+
+  it('drops the mark once the server withdraws its close', async () => {
+    await renderFleet([
+      vehicle({ worker_status: 'working', worker_status_at: QUIET, worker_status_source: 'server' }),
+    ]);
+
+    const tr = row('11111111-1111-7111-8111-111111111111');
+    expect(within(tr).getByText('working')).toBeDefined();
+    expect(tr.querySelector('.status-review')).toBeNull();
   });
 
   it('does not mark a status from an API that predates authorship', async () => {
@@ -355,6 +365,6 @@ describe('the fleet board and inferred statuses', () => {
     await renderFleet([legacy as unknown as FleetVehicle]);
 
     const tr = row('11111111-1111-7111-8111-111111111111');
-    expect(tr.querySelector('.status-inferred')).toBeNull();
+    expect(tr.querySelector('.status-review')).toBeNull();
   });
 });

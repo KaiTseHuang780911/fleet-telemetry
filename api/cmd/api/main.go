@@ -215,6 +215,7 @@ func runSweep(logger *slog.Logger) error {
 	// system for a whole demo. A sweep that found nothing and a sweep that
 	// never looked must not look alike.
 	logger.Info("sweep complete",
+		"reopened", sum.Reopened,
 		"working", sum.Working,
 		"abandoned", sum.Abandoned,
 		"closed", sum.Closed,

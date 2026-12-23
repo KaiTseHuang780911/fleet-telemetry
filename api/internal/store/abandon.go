@@ -96,6 +96,17 @@ func (w WorkingVehicle) Abandoned(now time.Time, after time.Duration) bool {
 	return now.Sub(w.LastEvidence()) >= after
 }
 
+// Silent reports whether the device itself had stopped reporting, as opposed to
+// reporting all along without moving.
+//
+// Not part of the decision, only of the explanation. It has to be judged against
+// the horizon: "has it reported at all since the declaration" is false only for
+// a device that never sent a single fix, so a phone that died at noon would be
+// logged as having reported.
+func (w WorkingVehicle) Silent(now time.Time, after time.Duration) bool {
+	return w.LastReportedAt == nil || now.Sub(*w.LastReportedAt) >= after
+}
+
 // AbandonEvent builds the status event that closes this period.
 //
 // The id is a UUIDv5 over the vehicle and the closing instant, which is what
@@ -131,6 +142,121 @@ func (w WorkingVehicle) AbandonEvent() WorkerStatusEvent {
 		ReceivedAt: time.Now().UTC(),
 		Source:     SourceServer,
 	}
+}
+
+// RefutedClose is a server-authored close that later evidence contradicts.
+//
+// A close at T asserts that nothing happened for a whole horizon after T. The
+// sweep judges by what has *arrived*, so a phone out of coverage looks exactly
+// like an abandoned shift until its outbox drains. When it does, the assertion
+// can be checked again, and this is one that failed.
+type RefutedClose struct {
+	VehicleID uuid.UUID
+	// ClosedAt is the instant the close was stamped with.
+	ClosedAt time.Time
+	// EvidenceAt is the earliest thing that contradicts it.
+	EvidenceAt time.Time
+}
+
+// ReopenEvent builds the event that withdraws the close.
+//
+// An append, not a delete: the log keeps the close, the withdrawal and when each
+// was decided. It restores 'working' at the instant the close was stamped with,
+// and wins over it through the reducer's existing received_at tiebreak, so no
+// reader needs to know that reopening exists.
+//
+// SourceServer, because the server wrote it. It restores the worker's own claim
+// rather than making a new one, but it is still not a button press.
+//
+// Deterministic id for the same reason as AbandonEvent's, with a suffix so the
+// two cannot collide with each other.
+func (r RefutedClose) ReopenEvent() WorkerStatusEvent {
+	at := r.ClosedAt.UTC()
+	id := uuid.NewSHA1(abandonNamespace,
+		[]byte(r.VehicleID.String()+"|"+at.Format(time.RFC3339Nano)+"|reopen"))
+
+	return WorkerStatusEvent{
+		ID:         id,
+		VehicleID:  r.VehicleID,
+		Status:     StatusWorking,
+		RecordedAt: at,
+		ReceivedAt: time.Now().UTC(),
+		Source:     SourceServer,
+	}
+}
+
+// RefutedCloses returns every server close contradicted by evidence recorded
+// less than `after` later, and not already withdrawn.
+//
+// Evidence is movement or a button press. Both prove the shift had not been
+// forgotten at that instant.
+//
+// The upper bound is what makes this correct rather than merely generous. A
+// worker who forgot to end Monday's shift and drives in on Tuesday has moved
+// after the close too, but fifteen hours after it: the horizon really did pass
+// with nothing in it, so the close stands. It mirrors Abandoned's >=.
+//
+// Every server close is checked, not only the newest status. A worker who
+// pressed off shift while still offline already reads correctly on the board,
+// but the false close is in the middle of their history, and a timesheet reads
+// history.
+func (s *Store) RefutedCloses(ctx context.Context, g MovementGates, after time.Duration) ([]RefutedClose, error) {
+	// LEAST ignores NULLs in Postgres, so it is "whichever came first" even when
+	// only one of the two exists. pgx encodes a time.Duration as an interval.
+	rows, err := s.pool.Query(ctx, `
+		SELECT c.vehicle_id, c.recorded_at, LEAST(m.recorded_at, w.recorded_at)
+		  FROM worker_status_events c
+		  LEFT JOIN LATERAL (
+		        SELECT recorded_at
+		          FROM positions
+		         WHERE vehicle_id = c.vehicle_id
+		           AND recorded_at > c.recorded_at
+		           AND recorded_at < c.recorded_at + $3::interval
+		           AND`+movingSampleSQL+`
+		         ORDER BY recorded_at
+		         LIMIT 1
+		  ) m ON true
+		  LEFT JOIN LATERAL (
+		        SELECT recorded_at
+		          FROM worker_status_events
+		         WHERE vehicle_id = c.vehicle_id
+		           AND source = $4
+		           AND recorded_at > c.recorded_at
+		           AND recorded_at < c.recorded_at + $3::interval
+		         ORDER BY recorded_at
+		         LIMIT 1
+		  ) w ON true
+		 WHERE c.source = $5
+		   AND c.status = $6
+		   AND (m.recorded_at IS NOT NULL OR w.recorded_at IS NOT NULL)
+		   AND NOT EXISTS (
+		        SELECT 1
+		          FROM worker_status_events r
+		         WHERE r.vehicle_id = c.vehicle_id
+		           AND r.recorded_at = c.recorded_at
+		           AND r.source = $5
+		           AND r.status = $7
+		   )
+		 ORDER BY c.vehicle_id, c.recorded_at
+	`, g.StillSpeedMps, g.MaxAccuracyM, after,
+		SourceWorker, SourceServer, StatusOffShift, StatusWorking)
+	if err != nil {
+		return nil, fmt.Errorf("list refuted closes: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]RefutedClose, 0)
+	for rows.Next() {
+		var r RefutedClose
+		if err := rows.Scan(&r.VehicleID, &r.ClosedAt, &r.EvidenceAt); err != nil {
+			return nil, fmt.Errorf("scan refuted close: %w", err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate refuted closes: %w", err)
+	}
+	return out, nil
 }
 
 // VehiclesDeclaredWorking returns every vehicle whose newest status event is

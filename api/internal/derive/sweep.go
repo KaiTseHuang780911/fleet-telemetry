@@ -12,6 +12,7 @@ import (
 // SweepStore is the slice of persistence the backstop needs, declared in the
 // consumer so tests can satisfy it without a database.
 type SweepStore interface {
+	RefutedCloses(ctx context.Context, g store.MovementGates, after time.Duration) ([]store.RefutedClose, error)
 	VehiclesDeclaredWorking(ctx context.Context, g store.MovementGates) ([]store.WorkingVehicle, error)
 	InsertWorkerStatusEvents(ctx context.Context, events []store.WorkerStatusEvent) (int, error)
 }
@@ -37,6 +38,9 @@ func NewSweeper(s SweepStore, gates store.MovementGates, after time.Duration, lo
 
 // SweepSummary reports what one pass did.
 type SweepSummary struct {
+	// Reopened is how many earlier closes this pass withdrew because evidence
+	// that arrived late contradicts them.
+	Reopened int
 	// Working is every vehicle whose newest status is 'working'.
 	Working int
 	// Abandoned is how many of those had stopped producing evidence.
@@ -49,7 +53,12 @@ type SweepSummary struct {
 	Duration time.Duration
 }
 
-// Run closes every abandoned working period as of `now`.
+// Run withdraws closes that late evidence contradicts, then closes every
+// abandoned working period as of `now`.
+//
+// In that order, so a shift that was closed too early and has since genuinely
+// ended is corrected in one pass: reopened at the old instant, then closed at
+// the real last movement.
 //
 // `now` is a parameter rather than time.Now() so a test can place the horizon
 // precisely, and so a backfill can be run against a past instant without the
@@ -63,6 +72,12 @@ type SweepSummary struct {
 func (s *Sweeper) Run(ctx context.Context, now time.Time) (SweepSummary, error) {
 	started := time.Now()
 	var sum SweepSummary
+
+	reopened, err := s.reopenRefuted(ctx)
+	if err != nil {
+		return sum, err
+	}
+	sum.Reopened = reopened
 
 	working, err := s.store.VehiclesDeclaredWorking(ctx, s.gates)
 	if err != nil {
@@ -93,7 +108,7 @@ func (s *Sweeper) Run(ctx context.Context, now time.Time) (SweepSummary, error) 
 			// Which of ADR-014 §6's two situations this is. Both close for the
 			// same reason and they are not the same incident: one device went
 			// silent, the other reported all day without moving.
-			"silent", w.LastReportedAt == nil,
+			"silent", w.Silent(now, s.after),
 		)
 		events = append(events, w.AbandonEvent())
 	}
@@ -108,4 +123,32 @@ func (s *Sweeper) Run(ctx context.Context, now time.Time) (SweepSummary, error) 
 
 	sum.Duration = time.Since(started)
 	return sum, nil
+}
+
+// reopenRefuted withdraws every close that evidence now contradicts, and
+// returns how many withdrawals were new.
+func (s *Sweeper) reopenRefuted(ctx context.Context) (int, error) {
+	refuted, err := s.store.RefutedCloses(ctx, s.gates, s.after)
+	if err != nil {
+		return 0, fmt.Errorf("list refuted closes: %w", err)
+	}
+	if len(refuted) == 0 {
+		return 0, nil
+	}
+
+	events := make([]store.WorkerStatusEvent, 0, len(refuted))
+	for _, r := range refuted {
+		s.logger.Info("reopening a working period closed too early",
+			"vehicle_id", r.VehicleID,
+			"closed_at", r.ClosedAt,
+			"evidence_at", r.EvidenceAt,
+		)
+		events = append(events, r.ReopenEvent())
+	}
+
+	n, err := s.store.InsertWorkerStatusEvents(ctx, events)
+	if err != nil {
+		return 0, fmt.Errorf("write %d reopen events: %w", len(events), err)
+	}
+	return n, nil
 }

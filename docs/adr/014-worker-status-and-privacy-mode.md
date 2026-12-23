@@ -3,6 +3,8 @@
 - **Status:** accepted. Phase 7 (7a–7e) implements §3–§6. Not built: the timesheet
   in §7, the clock-lag alert in §8, and the contradiction alert in §1.
 - **Date:** 2026-12-18
+- **Amended:** 2026-12-23: a server close is withdrawn when late evidence
+  contradicts it, and is shown as needing review.
 - **Amended:** 2026-12-22, by slice 7e. Two changes, both below under
   *Amendments*: §6's backstop writes an append-only INSERT rather than the
   UPDATE this ADR assumed, which removes its concurrency problem entirely; and
@@ -248,10 +250,14 @@ and it is already computed, which is what makes it tempting. §5 is why not.
   is a worker indoors or at a bench, whose fixes are also likelier to fail the
   accuracy gate. Crediting every such hour would pay out for the phone on the
   kitchen counter, and nothing before phase 9 can tell the two apart.
-- **A worker who is only offline gets closed too.** Added 2026-12-22, found after
-  7e shipped. The sweep judges by what has *arrived*, so eight hours without
-  coverage reads as eight hours without movement. When the outbox drains, the
-  close is not reconsidered. `sweep` must not be scheduled until it is.
+- **A worker who is only offline gets closed too, and then reopened.** The sweep
+  judges by what has *arrived*, so eight hours without coverage reads as eight
+  hours without movement. The close is withdrawn once the outbox drains; see the
+  2026-12-23 amendment. Until then the board shows them as off shift, needs review.
+- **The phone does not learn of a close.** The privacy consequence above assumes it
+  does "on reconnect", and nothing implements that. A worker who forgot to end
+  Monday still sees `working` on Tuesday, has no Start work button to press, and
+  Tuesday is never declared. `sweep` must not be scheduled until this is settled.
 - **8 hours is a guess, like the six thresholds before it.** It is far above a
   lunch break and far below the 207.9 h silence that motivated it; the honest
   claim is the right order of magnitude, not a tuned value.
@@ -340,6 +346,32 @@ zero-length period for a worker who declared working and never moved. That reads
 harshly and is correct: the system has no evidence of work and must not invent
 any. It also mis-serves a worker who genuinely worked all day in one spot, which
 is a real cost and is listed in the Consequences.
+
+### 2026-12-23: a close is an assertion, and late evidence can refute it
+
+7e as shipped never reconsidered a close. A worker nine hours out of coverage was
+closed, their outbox then delivered a day of driving, and the close stood.
+
+A close at T asserts that nothing happened for a whole horizon after T. So it can
+be checked again: movement, or any button press by the worker, recorded in
+`(T, T + 8 h)` proves it false. The next sweep then appends `working`, source
+`server`, at T. It wins over the close through the `received_at` tiebreak, so no
+reader changed, and the log keeps the close, its withdrawal and when each was
+decided. The id is deterministic, so this is as safe to repeat as closing is.
+
+The upper bound matters. Someone who forgot to end Monday and drives in on Tuesday
+has also moved after the close, but fifteen hours after it. The close was right
+and stands.
+
+Rejected: **not closing a silent device at all**, because a dead phone would hold
+a shift open forever, which is the 232 h problem. **Deleting the false close**,
+because the log is append-only and what the server believed, and when, is part of
+the record. **Working it out on every read**, because the board, the status
+endpoint and a future timesheet would each have to apply the rule.
+
+A server close is a question, not an answer: the board marks it *needs review*,
+and the hours are a person's to confirm. A withdrawn close carries no mark, since
+what it restores is the worker's own claim. Confirming needs the timesheet (§7).
 
 **Revisit when:** a worker needs privacy while on shift for a legitimate reason
 nobody has thought of; a second worker shares a vehicle, which breaks the

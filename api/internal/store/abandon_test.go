@@ -194,3 +194,44 @@ func TestMovementHorizonExceedsTheBackstop(t *testing.T) {
 		)
 	}
 }
+
+func TestSilentIsJudgedAgainstTheHorizon(t *testing.T) {
+	now := declared.Add(12 * time.Hour)
+	for _, tc := range []struct {
+		name string
+		w    WorkingVehicle
+		want bool
+	}{
+		{"never reported", working(nil, nil), true},
+		// The case the first version got wrong: it had reported, so it was
+		// logged as if it still were.
+		{"reported this morning, then died", working(at(1, 0), at(1, 0)), true},
+		{"exactly a horizon ago", working(nil, at(4, 0)), true},
+		{"reporting all along, not moving", working(at(1, 0), at(11, 59)), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.w.Silent(now, DefaultAbandonAfter); got != tc.want {
+				t.Errorf("silent = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestReopenEventRestoresWorkingWhereTheCloseWas(t *testing.T) {
+	w := working(at(2, 0), at(2, 0))
+	closed := w.AbandonEvent()
+	r := RefutedClose{VehicleID: w.VehicleID, ClosedAt: closed.RecordedAt, EvidenceAt: *at(3, 0)}
+
+	ev := r.ReopenEvent()
+	if ev.Status != StatusWorking || ev.Source != SourceServer || !ev.RecordedAt.Equal(closed.RecordedAt) {
+		t.Errorf("got %s from %s at %v, want working from server at %v",
+			ev.Status, ev.Source, ev.RecordedAt, closed.RecordedAt)
+	}
+	// Sharing the close's id would make ON CONFLICT DO NOTHING discard it.
+	if ev.ID == closed.ID {
+		t.Error("the reopen has the same id as the close it withdraws")
+	}
+	if ev.ID != r.ReopenEvent().ID {
+		t.Error("the reopen id is not deterministic")
+	}
+}

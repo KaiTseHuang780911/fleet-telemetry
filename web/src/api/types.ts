@@ -83,7 +83,9 @@ export interface FleetVehicle extends Vehicle {
    * after a declared-working vehicle stopped producing evidence, and it changes
    * what the status *means*: an off_shift the worker declared is a fact about
    * their day, an off_shift the server wrote says only that it stopped seeing
-   * them, at an instant it chose. Null exactly when `worker_status` is null.
+   * them, at an instant it chose. The server also writes `working`, to withdraw
+   * a close that late data proved wrong. Null exactly when `worker_status` is
+   * null.
    */
   worker_status_source: StatusSource | null;
   /**
