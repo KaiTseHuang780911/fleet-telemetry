@@ -1,6 +1,7 @@
 # ADR-014: Worker status is declared, privacy mode requires off-shift
 
-- **Status:** accepted. Implemented by phase 7, slices 7a–7e.
+- **Status:** accepted. Phase 7 (7a–7e) implements §3–§6. Not built: the timesheet
+  in §7, the clock-lag alert in §8, and the contradiction alert in §1.
 - **Date:** 2026-12-18
 - **Amended:** 2026-12-22, by slice 7e. Two changes, both below under
   *Amendments*: §6's backstop writes an append-only INSERT rather than the
@@ -241,13 +242,16 @@ and it is already computed, which is what makes it tempting. §5 is why not.
   **Superseded by the 7e amendment.** Half of this is wrong: the sweep writes an
   INSERT with a deterministic id, so it *is* idempotent and concurrency-safe. The
   first half stands — nothing schedules it in production.
-- **A worker on foot all day is closed at zero hours.** Added by 7e. "Last
-  evidence" is last *movement*, so a worker who declared working, parked, and
-  spent the day on foot at one site produces a zero-length period. The vehicle
-  is the only sensor; when it does not move, the system has no evidence of work,
-  and the alternative — crediting the hours anyway — would make the backstop
-  pay out for exactly the case it exists to catch. Real, bounded, and the thing
-  most likely to need revisiting first.
+- **A worker who stays still all shift is closed at zero hours.** Added by 7e.
+  "Last evidence" is last *movement*. The sensor is the worker's phone, not the
+  vehicle, so walking outdoors usually exceeds 1 m/s and counts; the exposed case
+  is a worker indoors or at a bench, whose fixes are also likelier to fail the
+  accuracy gate. Crediting every such hour would pay out for the phone on the
+  kitchen counter, and nothing before phase 9 can tell the two apart.
+- **A worker who is only offline gets closed too.** Added 2026-12-22, found after
+  7e shipped. The sweep judges by what has *arrived*, so eight hours without
+  coverage reads as eight hours without movement. When the outbox drains, the
+  close is not reconsidered. `sweep` must not be scheduled until it is.
 - **8 hours is a guess, like the six thresholds before it.** It is far above a
   lunch break and far below the 207.9 h silence that motivated it; the honest
   claim is the right order of magnitude, not a tuned value.
@@ -334,8 +338,8 @@ Last evidence is therefore the **last movement**, falling back to the working
 declaration itself when the vehicle has not moved since. The fallback yields a
 zero-length period for a worker who declared working and never moved. That reads
 harshly and is correct: the system has no evidence of work and must not invent
-any. It also mis-serves a worker who genuinely spent the day on foot at one
-site, which is a real cost and is listed below.
+any. It also mis-serves a worker who genuinely worked all day in one spot, which
+is a real cost and is listed in the Consequences.
 
 **Revisit when:** a worker needs privacy while on shift for a legitimate reason
 nobody has thought of; a second worker shares a vehicle, which breaks the
