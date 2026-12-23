@@ -235,7 +235,7 @@ threshold, so a static import here would **not** trip the notice that catches Ma
 The grep is the check.
 
 The mobile app is at `/mobile`: Expo SDK 57, RN 0.86, TypeScript strict plus
-`noUncheckedIndexedAccess`. **333 unit tests across 20 files.** Slice 1 is the durable
+`noUncheckedIndexedAccess`. **337 unit tests across 20 files.** Slice 1 is the durable
 offline outbox, 2 is background location through a foreground service, 2c is on-device
 arrival detection, 2e is the route map.
 
@@ -333,13 +333,18 @@ ADR-014 governs it.
   offline. Privacy is reachable only from `off_shift`, and that rule is enforced on the
   device only: the server stores an illegal transition rather than refusing it.
 - **7c, privacy announces itself.** `declare()` flushes the outbox for up to 5 s before it
-  stops GPS, and the fleet board shows declared silence as a hollow ring, not a fault.
+  stops GPS, and the fleet board shows declared silence as a hollow ring, not a fault. It
+  uses `SyncEngine.flush()`, which waits out a drain already running rather than giving up.
 - **7d, moving status.** `last_moved_at`, computed on read with derivation's own
   `StillSpeedMps` and `MaxAccuracyM`. The board's Moving column uses it; the device's
   `motion_state` must not be used for anything (ADR-014 §5).
 - **7e, the backstop.** `api sweep` appends an `off_shift` with `source = 'server'` when a
-  working vehicle has not moved for 8 h. **Nothing schedules it, and it should not be
-  scheduled yet** — see the offline entry under known gaps.
+  working vehicle has not moved for 8 h, and the board marks it **needs review**: the server
+  never decides hours on missing evidence, it shows the gap and a person confirms. If data
+  arriving late shows movement or a button press inside those 8 h, the next sweep appends a
+  `working` with `source = 'server'` at the same instant, which withdraws the close. **Nothing
+  schedules the sweep, and it should not be scheduled yet** — see the entry on the phone not
+  learning of a close, under known gaps.
 
 Not built, though ADR-014 describes them: the timesheet (§7), the alert on a large
 `received_at - recorded_at` (§8; the lag is served, nothing watches it), and any alert on
@@ -546,17 +551,22 @@ previous detector produced. Caught on 2026-12-12 only because the 60-day pass re
 `from=` in the log against the oldest position before believing a re-derivation was full.**
 
 **Known gaps, deliberately not hidden:**
-- **The backstop closes the shift of a worker who is merely offline.** Reproduced 2026-12-22
-  against `fleet_test`: declared working, 9 h out of coverage, swept at the last fix the
-  server had. The outbox then delivered 8 h of driving and the close stayed, because nothing
-  reconsiders a server close when later evidence contradicts it. Offline is the normal case
-  here, so this blocks scheduling `api sweep`. The worker's own row is never altered, so the
-  error is recoverable. The sweep's `silent` log field is also wrong: it is true only when no
-  position arrived since the declaration, so a device that went quiet later logs `false`.
-- **The privacy flush can be skipped.** If a drain is already running, `drain()` returns
-  `already draining` and `flushOutbox` in `App.tsx` treats that as an error and stops. GPS
-  then stops with the announcement still queued. Nothing is lost, but it arrives late.
-- **A worker who stays still all shift is closed at zero hours.** Undecided. The sensor is the
+- **The phone never learns that the server closed its shift.** A worker forgets to end Monday,
+  the sweep closes it, and on Tuesday the phone still says `working`. It offers no Start work
+  button, so nothing is declared and the server reads Tuesday as off shift. ADR-014 says the
+  device learns "on reconnect"; nothing implements that. **This blocks scheduling `api
+  sweep`.** It needs the server→device channel (ADR-016) or a prompt on the phone itself.
+- **An offline worker reads as off shift until the sweep after they reconnect.** Fixed
+  2026-12-23 in the sense that the close is now withdrawn, not in the sense that it never
+  happens: from the server, no coverage and an abandoned shift look the same.
+- **Nobody can confirm a shift that needs review.** The board shows the mark; there is no
+  timesheet and no write endpoint for a dispatcher yet.
+- **Two web tests time out occasionally**, `Vehicle.test.tsx` "says so plainly when a vehicle
+  has never reported" and `Reconciliation.test.tsx` "renders an unclosed stop as open, at its
+  real length". Diagnosed 2026-12-23, not fixed. Each runs just after a test that starts the
+  lazy Recharts import, and evaluating Recharts blocks the thread; on a busy machine that has
+  taken 4.9 s of the 5 s limit. Nothing is wrong with either screen.
+- **A worker who stays still all shift is closed at zero hours**, marked needs review. The sensor is the
   phone, not the vehicle, so walking outdoors usually counts as movement; the exposed case is
   someone indoors or at a bench, where fixes are also likelier to fail the 50 m accuracy gate.
   A stationary phone at a job site and one on a kitchen counter are indistinguishable until
