@@ -31,9 +31,26 @@ export interface OutboxItem {
   createdAt: string;
 }
 
+/**
+ * A status the server wrote for this worker, heard in an upload reply. See
+ * ADR-016.
+ */
+export interface ServerStatus {
+  eventId: string;
+  status: string;
+  /** ISO 8601 UTC with milliseconds, the format every local timestamp uses. */
+  recordedAt: string;
+}
+
 /** What the server said, reduced to what the queue needs to decide. */
 export type SendOutcome =
-  | { kind: 'accepted'; acceptedIds: string[]; rejectedIds: string[] }
+  | {
+      kind: 'accepted';
+      acceptedIds: string[];
+      rejectedIds: string[];
+      /** Present only when the server has something to tell this worker. */
+      serverStatus?: ServerStatus;
+    }
   /** Server is shedding load. Nothing was stored; retry after the delay. */
   | { kind: 'shed'; retryAfterMs: number }
   /**
@@ -57,6 +74,8 @@ export interface OutboxStore {
   quarantine(ids: string[], reason: string): Promise<void>;
   count(): Promise<number>;
   deadCount(): Promise<number>;
+  /** Keep a status the server wrote. Must be a no-op for one already held. */
+  recordServerStatus(status: ServerStatus): Promise<void>;
   /** Enforce the size cap by dropping the oldest. Returns how many were dropped. */
   trimToCap(cap: number): Promise<number>;
 }

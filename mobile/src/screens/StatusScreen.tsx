@@ -13,7 +13,13 @@ import { Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-nativ
 
 import type { LocalStatus } from '../queue/sqlite';
 import { declare, type StatusDeps } from '../status/service';
-import { formatSince, present, syncLine, type StatusTone } from '../status/present';
+import {
+  endedForYouNote,
+  formatSince,
+  present,
+  syncLine,
+  type StatusTone,
+} from '../status/present';
 import {
   actionsFor,
   isWorkerStatus,
@@ -65,6 +71,7 @@ export function StatusScreen({
   const actions = useMemo(() => actionsFor(status), [status]);
   const privacyAction = useMemo(() => privacyActionFor(status), [status]);
   const sync = syncLine(pending);
+  const endedForYou = endedForYouNote(status, current?.source);
 
   const since = useMemo(
     () => (current ? new Date(current.recordedAt) : null),
@@ -115,6 +122,11 @@ export function StatusScreen({
         {since ? (
           <Text style={styles.since} testID="status-since">
             {formatSince(since, new Date(nowMs))}
+          </Text>
+        ) : null}
+        {endedForYou ? (
+          <Text style={styles.endedForYou} testID="status-ended-for-you">
+            {endedForYou}
           </Text>
         ) : null}
       </View>
@@ -348,6 +360,10 @@ const styles = StyleSheet.create({
     letterSpacing: -1,
   },
   since: { color: '#8b949e', fontSize: 13, marginTop: 6 },
+
+  // Full-strength text, not the dim used for notes: it is about paid hours and
+  // is the reason the word above it is not what the worker expects.
+  endedForYou: { color: '#e6edf3', fontSize: 15, lineHeight: 22, marginTop: 12 },
 
   toneGood: { color: '#3fb950' },
   toneWarn: { color: '#e3b341' },

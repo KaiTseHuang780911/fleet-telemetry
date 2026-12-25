@@ -69,6 +69,25 @@ export function present(status: WorkerStatus | null): StatusPresentation {
 }
 
 /**
+ * Explains a shift the worker did not end themselves, or null for any other
+ * status.
+ *
+ * Without it the screen would say "Off shift" to somebody who never pressed the
+ * button. Says why, what to do now, and what to do if the time is wrong, since
+ * these are their paid hours. See ADR-016.
+ */
+export function endedForYouNote(
+  status: WorkerStatus | null,
+  source: 'worker' | 'server' | undefined,
+): string | null {
+  if (status !== 'off_shift' || source !== 'server') return null;
+  return (
+    'This shift was ended for you, because your phone had not moved for a long time. ' +
+    'If you are working, tap Start work. If the end time is wrong, tell your dispatcher.'
+  );
+}
+
+/**
  * Guards the presentation against disagreeing with the state machine.
  *
  * `trackingOn` is written out by hand above because the copy differs per state,

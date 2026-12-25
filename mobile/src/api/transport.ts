@@ -6,7 +6,8 @@
  * so this file translates HTTP into a `SendOutcome` and stops there.
  */
 
-import type { OutboxItem, SendOutcome, Transport } from '../queue/types';
+import type { OutboxItem, SendOutcome, ServerStatus, Transport } from '../queue/types';
+import { isWorkerStatus } from '../status/transitions';
 
 /** Mirrors the server's wire.IngestResponse. */
 interface IngestResponse {
@@ -16,6 +17,8 @@ interface IngestResponse {
   rejected?: { id: string; reason: string }[];
   rejected_stops?: { id: string; reason: string }[];
   rejected_status?: { id: string; reason: string }[];
+  /** `unknown`: checked by parseServerStatus rather than trusted. */
+  server_status?: unknown;
 }
 
 export interface HttpTransportOptions {
@@ -118,7 +121,13 @@ export class HttpTransport implements Transport {
       // derived here rather than requiring the server to echo every id back.
       const acceptedIds = items.filter((i) => !rejectedSet.has(wireIdOf(i))).map((i) => i.id);
 
-      return { kind: 'accepted', acceptedIds, rejectedIds: rejectedItemIds };
+      const serverStatus = parseServerStatus(parsed.server_status);
+      return {
+        kind: 'accepted',
+        acceptedIds,
+        rejectedIds: rejectedItemIds,
+        ...(serverStatus ? { serverStatus } : {}),
+      };
     }
 
     if (response.status >= 400 && response.status < 500) {
@@ -129,6 +138,27 @@ export class HttpTransport implements Transport {
 
     return { kind: 'unavailable', reason: `HTTP ${response.status}: ${await safeText(response)}` };
   }
+}
+
+/**
+ * Reads `server_status`, or undefined if it is absent or not understood.
+ *
+ * Checked field by field because it changes what the worker sees about their
+ * own shift, and a newer server may send a status this app has never heard of.
+ *
+ * The timestamp is rewritten, not copied. The local log is ordered by comparing
+ * timestamps as text, and Go drops trailing zeros: "08:04:00Z" sorts after
+ * "08:04:00.500Z" because "Z" comes after ".".
+ */
+function parseServerStatus(value: unknown): ServerStatus | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { event_id, status, recorded_at } = value as Record<string, unknown>;
+  if (typeof event_id !== 'string' || !isWorkerStatus(status) || typeof recorded_at !== 'string') {
+    return undefined;
+  }
+  const at = new Date(recorded_at);
+  if (Number.isNaN(at.getTime())) return undefined;
+  return { eventId: event_id, status, recordedAt: at.toISOString() };
 }
 
 /**

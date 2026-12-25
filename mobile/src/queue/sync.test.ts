@@ -568,3 +568,30 @@ describe('flush', () => {
     expect(await store.count()).toBe(1);
   });
 });
+
+describe('a status the server wrote', () => {
+  const closed = {
+    eventId: 'server-1',
+    status: 'off_shift',
+    recordedAt: '2026-12-21T17:02:00.000Z',
+  };
+
+  it('is kept when an upload reply carries one', async () => {
+    const { engine, store, transport } = makeEngine();
+    const item = makeItem();
+    transport.queue({ kind: 'accepted', acceptedIds: [item.id], rejectedIds: [], serverStatus: closed });
+    await engine.enqueue([item]);
+
+    await engine.drain();
+
+    expect([...store.serverStatuses.values()]).toEqual([closed]);
+    expect(await store.count()).toBe(0);
+  });
+
+  it('is left alone when the reply says nothing', async () => {
+    const { engine, store } = makeEngine();
+    await engine.enqueue([makeItem()]);
+    await engine.drain();
+    expect(store.serverStatuses.size).toBe(0);
+  });
+});

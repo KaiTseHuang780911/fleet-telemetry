@@ -347,3 +347,34 @@ describe('HttpTransport, worker status and queue depth', () => {
     expect(outcome.acceptedIds).toEqual(['s1']);
   });
 });
+
+describe('server_status in the reply', () => {
+  async function told(server_status: unknown) {
+    const fetchImpl = (async () =>
+      jsonResponse(202, { accepted: 1, accepted_stops: 0, accepted_status: 0, server_status })) as unknown as typeof fetch;
+    const transport = new HttpTransport({ baseUrl: 'http://api.test', fetchImpl });
+    const outcome = await transport.send('d', [item('a')]);
+    if (outcome.kind !== 'accepted') throw new Error(`unexpected outcome ${outcome.kind}`);
+    // Whatever the field holds, the delivery itself stands.
+    expect(outcome.acceptedIds).toEqual(['a']);
+    return outcome.serverStatus;
+  }
+
+  it('is read, with the timestamp in the local format', async () => {
+    // Go drops trailing zeros. Compared as text, "…:00Z" would sort after
+    // "…:00.500Z" and the wrong event would be the newest.
+    expect(
+      await told({ event_id: 'e1', status: 'off_shift', recorded_at: '2026-12-21T17:02:00Z' }),
+    ).toEqual({ eventId: 'e1', status: 'off_shift', recordedAt: '2026-12-21T17:02:00.000Z' });
+  });
+
+  it.each([
+    ['absent', undefined],
+    ['null', null],
+    ['a status this app does not know', { event_id: 'e', status: 'on_leave', recorded_at: '2026-12-21T17:02:00Z' }],
+    ['an unreadable time', { event_id: 'e', status: 'off_shift', recorded_at: 'yesterday' }],
+    ['a missing id', { status: 'off_shift', recorded_at: '2026-12-21T17:02:00Z' }],
+  ])('is ignored when it is %s', async (_name, value) => {
+    expect(await told(value)).toBeUndefined();
+  });
+});

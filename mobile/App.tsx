@@ -77,11 +77,11 @@ class ToggleableTransport implements Transport {
   online = true;
   constructor(private readonly inner: Transport) {}
 
-  async send(deviceId: string, items: OutboxItem[]): Promise<SendOutcome> {
+  async send(deviceId: string, items: OutboxItem[], queueDepth?: number): Promise<SendOutcome> {
     if (!this.online) {
       return { kind: 'unavailable', reason: 'simulated offline' };
     }
-    return this.inner.send(deviceId, items);
+    return this.inner.send(deviceId, items, queueDepth);
   }
 }
 

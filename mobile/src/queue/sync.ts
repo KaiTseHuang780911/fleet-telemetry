@@ -162,6 +162,13 @@ export class SyncEngine {
 
     this.scheduleNextAttempt(outcome.kind, plan.retryAfterMs);
 
+    // Here rather than in a screen, because the background task drains through
+    // its own engine and is usually the one that hears it. After the queue's
+    // own bookkeeping, so a failure to store it cannot cost a delivery.
+    if (outcome.kind === 'accepted' && outcome.serverStatus) {
+      await this.store.recordServerStatus(outcome.serverStatus);
+    }
+
     const result: DrainResult = {
       sent: batch.length,
       accepted: plan.acceptedCount,

@@ -7,7 +7,7 @@
  * the only untested seam is SQL, which is what the storage tests cover.
  */
 
-import type { OutboxItem, OutboxStore } from './types';
+import type { OutboxItem, OutboxStore, ServerStatus } from './types';
 
 export class InMemoryOutbox implements OutboxStore {
   private items = new Map<string, OutboxItem>();
@@ -75,6 +75,13 @@ export class InMemoryOutbox implements OutboxStore {
 
     for (const item of doomed) this.items.delete(item.id);
     return doomed.length;
+  }
+
+  /** Public so tests can read it back. */
+  readonly serverStatuses = new Map<string, ServerStatus>();
+
+  async recordServerStatus(status: ServerStatus): Promise<void> {
+    if (!this.serverStatuses.has(status.eventId)) this.serverStatuses.set(status.eventId, status);
   }
 
   /** Test helper. Not part of OutboxStore. */

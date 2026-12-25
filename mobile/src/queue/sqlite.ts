@@ -8,7 +8,7 @@
 
 import * as SQLite from 'expo-sqlite';
 
-import type { OutboxItem, OutboxStore } from './types';
+import type { OutboxItem, OutboxStore, ServerStatus } from './types';
 
 /** One fix as held in local history. Mirrors what the map needs, nothing more. */
 export interface LocalFix {
@@ -23,7 +23,7 @@ export interface LocalFix {
   motionState?: string;
 }
 
-/** One worker-status declaration as held locally. */
+/** One worker-status event as held locally. */
 export interface LocalStatus {
   eventId: string;
   status: string;
@@ -31,6 +31,8 @@ export interface LocalStatus {
   recordedAt: string;
   lat?: number;
   lon?: number;
+  /** Who wrote it. Absent means the worker. See ADR-016. */
+  source?: 'worker' | 'server';
 }
 
 const DB_NAME = 'fleet-outbox.db';
@@ -42,7 +44,7 @@ const DB_NAME = 'fleet-outbox.db';
  * table and the app is the only writer. If this grows past a handful of steps,
  * that is the moment to reach for something with rollback support.
  */
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 interface OutboxRow {
   id: string;
@@ -217,6 +219,13 @@ export class SqliteOutbox implements OutboxStore {
           CREATE INDEX IF NOT EXISTS status_local_time_idx
             ON status_local (recorded_at);
         `);
+      }
+      if (current < 4) {
+        // Who wrote each event, the same column the server's table has. Every
+        // row already here was a button press, which is what the default says.
+        await txn.execAsync(
+          `ALTER TABLE status_local ADD COLUMN source TEXT NOT NULL DEFAULT 'worker'`,
+        );
       }
       await txn.execAsync(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     });
@@ -444,12 +453,31 @@ export class SqliteOutbox implements OutboxStore {
   }
 
   /**
-   * The newest declaration, or null on a device that has never declared one.
+   * Keeps a status the server wrote, beside the worker's own.
    *
-   * Ordered by `recorded_at`, never by insertion order. The distinction is the
+   * INSERT OR IGNORE, because every upload reply repeats it until the worker
+   * declares something newer.
+   */
+  async recordServerStatus(status: ServerStatus): Promise<void> {
+    this.assertOpen();
+    await this.db.runAsync(
+      `INSERT OR IGNORE INTO status_local (event_id, status, recorded_at, source)
+       VALUES (?, ?, ?, 'server')`,
+      [status.eventId, status.status, status.recordedAt],
+    );
+  }
+
+  /**
+   * The newest status event, or null on a device that has never had one.
+   *
+   * Ordered by `recorded_at`, never by insertion order alone. The distinction is the
    * whole reason this is an event log: a queue that drains hours late delivers
    * declarations out of order relative to when they were written, and ordering
    * by arrival would let a stale transition win by landing second.
+   *
+   * Arrival breaks a tie, as `received_at` does on the server. A worker who
+   * started a shift and never moved is closed at the instant they started, so
+   * the two events share a timestamp. `rowid` is SQLite's own insertion counter.
    */
   async currentStatusLocal(): Promise<LocalStatus | null> {
     this.assertOpen();
@@ -459,10 +487,11 @@ export class SqliteOutbox implements OutboxStore {
       recorded_at: string;
       lat: number | null;
       lon: number | null;
+      source: string;
     }>(
-      `SELECT event_id, status, recorded_at, lat, lon
+      `SELECT event_id, status, recorded_at, lat, lon, source
          FROM status_local
-        ORDER BY recorded_at DESC, event_id DESC
+        ORDER BY recorded_at DESC, rowid DESC
         LIMIT 1`,
     );
     if (!row) return null;
@@ -472,6 +501,7 @@ export class SqliteOutbox implements OutboxStore {
       recordedAt: row.recorded_at,
       lat: row.lat ?? undefined,
       lon: row.lon ?? undefined,
+      source: row.source === 'server' ? 'server' : 'worker',
     };
   }
 

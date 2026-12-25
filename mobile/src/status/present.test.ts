@@ -6,13 +6,14 @@
  */
 
 import {
+  endedForYouNote,
   formatElapsed,
   formatSince,
   present,
   presentationAgreesWithMachine,
   syncLine,
 } from './present';
-import { WORKER_STATUSES } from './transitions';
+import { actionsFor, WORKER_STATUSES } from './transitions';
 
 describe('present', () => {
   it('gives every state a distinct word', () => {
@@ -127,5 +128,22 @@ describe('syncLine', () => {
       expect(syncLine(depth).tone).not.toBe('good');
       expect(syncLine(depth).text).not.toMatch(/sent/i);
     }
+  });
+});
+
+describe('endedForYouNote', () => {
+  it('explains a shift the server ended, and what to do about it', () => {
+    const note = endedForYouNote('off_shift', 'server');
+    expect(note).toMatch(/ended for you/);
+    // Names the button by its exact label, so the two cannot drift apart.
+    expect(note).toContain(actionsFor('off_shift')[0]?.label);
+    expect(note).toMatch(/tell your dispatcher/);
+  });
+
+  it('says nothing about a status the worker declared, or one restored to working', () => {
+    expect(endedForYouNote('off_shift', 'worker')).toBeNull();
+    expect(endedForYouNote('off_shift', undefined)).toBeNull();
+    expect(endedForYouNote('working', 'server')).toBeNull();
+    expect(endedForYouNote(null, undefined)).toBeNull();
   });
 });
