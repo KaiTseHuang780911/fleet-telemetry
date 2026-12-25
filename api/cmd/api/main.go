@@ -85,9 +85,14 @@ func dispatch(logger *slog.Logger) error {
 		}
 	case "derive":
 		return runDerive(logger)
+	case "sweep":
+		return runSweep(logger)
 
 	default:
-		return fmt.Errorf("unknown command %q: want migrate or derive, or no argument to serve", os.Args[1])
+		return fmt.Errorf(
+			"unknown command %q: want migrate, derive or sweep, or no argument to serve",
+			os.Args[1],
+		)
 	}
 }
 
@@ -152,6 +157,72 @@ func deriveConfig() derive.Config {
 	cfg.MaxAccuracyM = envFloat("DERIVE_MAX_ACCURACY_M", cfg.MaxAccuracyM)
 	cfg.StopMaxGap = envDuration("DERIVE_STOP_MAX_GAP_MS", cfg.StopMaxGap)
 	return cfg
+}
+
+// movementGates derives the API's movement thresholds from derivation's own
+// config, so the two cannot be configured apart.
+//
+// Reading them from deriveConfig() rather than from their own environment
+// variables is the point. ADR-014 §5 forbids a new constant here, and a
+// MOVEMENT_STILL_SPEED_MPS would be exactly that — one a deployment could set
+// to a different value than DERIVE_STILL_SPEED_MPS, giving the fleet board and
+// the stop detector two different opinions about what moving means. The horizon
+// is new, because it answers a question derivation does not ask.
+func movementGates() store.MovementGates {
+	cfg := deriveConfig()
+	return store.MovementGates{
+		StillSpeedMps: cfg.StillSpeedMps,
+		MaxAccuracyM:  cfg.MaxAccuracyM,
+		Horizon:       envDuration("MOVEMENT_HORIZON_MS", store.DefaultMovementHorizon),
+	}
+}
+
+// runSweep closes working periods nobody ended, and exits — ADR-014 §6.
+//
+// A subcommand only, with no in-process loop beside it, and that is a different
+// call from derivation's. Derivation has DERIVE_INTERVAL_MS because a developer
+// running `npm run dev` needs live trips and reconciliation to see anything at
+// all. Nobody needs a working period auto-closed to develop against, and the
+// write is the server overriding a human's claim about their own paid hours —
+// the last thing that should start happening because an environment variable
+// was left set. It is a cron entry, run deliberately.
+//
+// It is nonetheless safe to run concurrently with another copy of itself: every
+// close carries a deterministic id and the insert is ON CONFLICT DO NOTHING.
+func runSweep(logger *slog.Logger) error {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		return errors.New("DATABASE_URL is not set")
+	}
+
+	ctx := context.Background()
+	st, err := store.New(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	after := envDuration("ABANDON_AFTER_MS", store.DefaultAbandonAfter)
+	sweeper := derive.NewSweeper(st, movementGates(), after, logger)
+
+	sum, err := sweeper.Run(ctx, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	// Always logged, including the all-zero case. RunPeriodically logs a
+	// derivation pass only when it touched something, and CLAUDE.md records
+	// what that cost: an unreachable window was indistinguishable from an idle
+	// system for a whole demo. A sweep that found nothing and a sweep that
+	// never looked must not look alike.
+	logger.Info("sweep complete",
+		"reopened", sum.Reopened,
+		"working", sum.Working,
+		"abandoned", sum.Abandoned,
+		"closed", sum.Closed,
+		"after_ms", after.Milliseconds(),
+		"duration_ms", sum.Duration.Milliseconds(),
+	)
+	return nil
 }
 
 // run holds the real logic so that every failure path can return an error
@@ -222,8 +293,9 @@ func run(logger *slog.Logger) error {
 
 	addr := ":" + envOr("PORT", "8080")
 	srv := &http.Server{
-		Addr:    addr,
-		Handler: api.NewServer(st, writer, logger, api.WithDatabaseName(dbName)).Routes(),
+		Addr: addr,
+		Handler: api.NewServer(st, writer, logger, api.WithDatabaseName(dbName),
+			api.WithMovementGates(movementGates())).Routes(),
 		// Without these, a slow or hostile client can hold a connection open
 		// indefinitely. net/http has no default timeouts, which is the single
 		// most common way a Go service falls over in production.

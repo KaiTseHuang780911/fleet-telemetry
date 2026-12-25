@@ -40,6 +40,27 @@ const (
 	MotionUnknown = "unknown"
 )
 
+// Worker statuses accepted by the server. Kept in sync with the CHECK
+// constraint on worker_status_events.status -- see
+// api/migrations/00002_worker_status.sql.
+//
+// StatusPrivacy is a status rather than a parallel flag because a worker in
+// privacy mode is not working, and a boolean alongside the others would admit
+// "working AND private", which is not a thing. See ADR-014.
+const (
+	StatusWorking  = "working"
+	StatusOnBreak  = "on_break"
+	StatusOffShift = "off_shift"
+	StatusPrivacy  = "privacy"
+)
+
+// MaxStatusEventsPerBatch bounds the status transitions in one request.
+//
+// Smaller even than the stop limit: a worker presses these buttons a handful of
+// times a day. A device offering hundreds in one batch is looping, and the cap
+// is what stops a looping device from filling a payroll table.
+const MaxStatusEventsPerBatch = 100
+
 // MaxStopEventsPerBatch bounds the stop events in one request. Far smaller than
 // the reading limit because stops are rare by nature — a device reporting
 // hundreds in one batch is malfunctioning, not busy.
@@ -69,6 +90,84 @@ type Batch struct {
 	// The server derives its own stop events independently and stores both.
 	// Neither overwrites the other — see ADR-002.
 	StopEvents []StopEvent `json:"stop_events,omitempty"`
+
+	// StatusEvents are the worker's own declarations of what they were doing.
+	// Optional, and rare: a handful a day against thousands of positions.
+	//
+	// They ride along with the telemetry for the same reasons stop events do —
+	// one radio wake-up, one idempotency story — but they are a different kind
+	// of thing. A position is a measurement; this is a claim, and the server
+	// stores it as one. See ADR-014.
+	StatusEvents []WorkerStatusEvent `json:"status_events,omitempty"`
+
+	// QueueDepth is how many items the device still held when it sent this
+	// batch, this batch excluded.
+	//
+	// A pointer, so "an older app that does not report it" stays
+	// distinguishable from "a drained queue". Collapsing those would make every
+	// pre-upgrade device look permanently settled, which is the exact
+	// misreading this field exists to prevent. See ADR-014.
+	QueueDepth *int `json:"queue_depth,omitempty"`
+}
+
+// WorkerStatusEvent is a worker declaring what they are doing.
+//
+// Unlike every other item on this wire it is not derived from a sensor, so it
+// is the first thing here that can be wrong on purpose. It is still stored
+// exactly as reported: a claim that disagrees with the evidence is the
+// measurement this system exists to make, and one that cannot be stored cannot
+// be counted. See ADR-014.
+type WorkerStatusEvent struct {
+	// EventID is client-generated, same UUIDv7 reasoning as ReadingID.
+	EventID uuid.UUID `json:"event_id"`
+
+	// Status is one of the StatusWorking..StatusPrivacy constants above.
+	Status string `json:"status"`
+
+	// RecordedAt is the device clock when the worker pressed the button. The
+	// worker controls this clock; see the schema comment for what that costs.
+	RecordedAt time.Time `json:"recorded_at"`
+
+	// Where the worker was, when the device had a fix. Both or neither: half a
+	// coordinate is not a location.
+	Lat *float64 `json:"lat,omitempty"`
+	Lon *float64 `json:"lon,omitempty"`
+}
+
+// Validate reports why a status event is unacceptable, or nil if it is fine.
+//
+// Deliberately absent: any check that the transition is legal. ADR-014 bars
+// entering privacy mode while working, and that is enforced in the UI, not
+// here. An illegal transition reaching this point means the device
+// misbehaved — and the event is the only evidence of it, so refusing the
+// write would destroy exactly the thing worth keeping.
+func (e WorkerStatusEvent) Validate(now time.Time) error {
+	if e.EventID == uuid.Nil {
+		return fmt.Errorf("event_id is required")
+	}
+	switch e.Status {
+	case StatusWorking, StatusOnBreak, StatusOffShift, StatusPrivacy:
+	default:
+		return fmt.Errorf("status %q is not recognised", e.Status)
+	}
+	if e.RecordedAt.IsZero() {
+		return fmt.Errorf("recorded_at is required")
+	}
+	if e.RecordedAt.After(now.Add(MaxClockSkewAhead)) {
+		return fmt.Errorf("recorded_at is more than %s in the future", MaxClockSkewAhead)
+	}
+	if (e.Lat == nil) != (e.Lon == nil) {
+		return fmt.Errorf("lat and lon must be given together or not at all")
+	}
+	if e.Lat != nil {
+		if *e.Lat < -90 || *e.Lat > 90 || isNotFinite(*e.Lat) {
+			return fmt.Errorf("lat %v out of range [-90, 90]", *e.Lat)
+		}
+		if *e.Lon < -180 || *e.Lon > 180 || isNotFinite(*e.Lon) {
+			return fmt.Errorf("lon %v out of range [-180, 180]", *e.Lon)
+		}
+	}
+	return nil
 }
 
 // StopEvent is a stop the device detected on its own, using sensor context the
@@ -162,11 +261,13 @@ type Rejection struct {
 // offline sync for that device. Instead the valid readings are taken and the
 // bad ones are named, so the client can drop exactly those and make progress.
 type IngestResponse struct {
-	Accepted      int `json:"accepted"`
-	AcceptedStops int `json:"accepted_stops"`
+	Accepted       int `json:"accepted"`
+	AcceptedStops  int `json:"accepted_stops"`
+	AcceptedStatus int `json:"accepted_status"`
 
-	Rejected      []Rejection `json:"rejected,omitempty"`
-	RejectedStops []Rejection `json:"rejected_stops,omitempty"`
+	Rejected       []Rejection `json:"rejected,omitempty"`
+	RejectedStops  []Rejection `json:"rejected_stops,omitempty"`
+	RejectedStatus []Rejection `json:"rejected_status,omitempty"`
 }
 
 // Validate reports why a reading is unacceptable, or nil if it is fine.
@@ -225,16 +326,27 @@ func (b Batch) Validate() error {
 	if b.DeviceID == "" {
 		return fmt.Errorf("device_id is required")
 	}
-	// A batch must carry something. Either alone is fine: a device with nothing
-	// but a departure to report should not have to invent a position.
-	if len(b.Readings) == 0 && len(b.StopEvents) == 0 {
-		return fmt.Errorf("batch must contain readings or stop_events")
+	// A batch must carry something. Any one alone is fine: a device with
+	// nothing but a departure to report should not have to invent a position,
+	// and a worker pressing "off shift" indoors with no fix should not have to
+	// wait for one.
+	if len(b.Readings) == 0 && len(b.StopEvents) == 0 && len(b.StatusEvents) == 0 {
+		return fmt.Errorf("batch must contain readings, stop_events or status_events")
 	}
 	if len(b.Readings) > MaxReadingsPerBatch {
 		return fmt.Errorf("batch has %d readings, limit is %d", len(b.Readings), MaxReadingsPerBatch)
 	}
 	if len(b.StopEvents) > MaxStopEventsPerBatch {
 		return fmt.Errorf("batch has %d stop_events, limit is %d", len(b.StopEvents), MaxStopEventsPerBatch)
+	}
+	if len(b.StatusEvents) > MaxStatusEventsPerBatch {
+		return fmt.Errorf("batch has %d status_events, limit is %d", len(b.StatusEvents), MaxStatusEventsPerBatch)
+	}
+	// Negative is not "unknown" -- that is what omitting the field means. A
+	// negative depth is a client bug, and taking it would put a number in the
+	// table that no reader can interpret.
+	if b.QueueDepth != nil && *b.QueueDepth < 0 {
+		return fmt.Errorf("queue_depth %d must not be negative", *b.QueueDepth)
 	}
 	return nil
 }

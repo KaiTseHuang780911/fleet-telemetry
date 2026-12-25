@@ -23,6 +23,16 @@ export interface LocalFix {
   motionState?: string;
 }
 
+/** One worker-status declaration as held locally. */
+export interface LocalStatus {
+  eventId: string;
+  status: string;
+  /** ISO 8601 UTC, device clock at declaration. */
+  recordedAt: string;
+  lat?: number;
+  lon?: number;
+}
+
 const DB_NAME = 'fleet-outbox.db';
 
 /**
@@ -32,7 +42,7 @@ const DB_NAME = 'fleet-outbox.db';
  * table and the app is the only writer. If this grows past a handful of steps,
  * that is the moment to reach for something with rollback support.
  */
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 interface OutboxRow {
   id: string;
@@ -182,6 +192,30 @@ export class SqliteOutbox implements OutboxStore {
           -- Every read is "the last N hours, oldest first".
           CREATE INDEX IF NOT EXISTS positions_local_time_idx
             ON positions_local (recorded_at);
+        `);
+      }
+      if (current < 3) {
+        // Declared status, kept locally for the same reason positions_local
+        // exists: the outbox deletes a row the moment the server confirms it,
+        // so the queue cannot answer "what am I right now, and since when".
+        // The better sync worked, the less the screen would know.
+        //
+        // Append-only, like the server's worker_status_events. A correction is
+        // a new row, never an UPDATE — which is what lets a late-draining
+        // outbox amend the past without this table and the server's disagreeing
+        // about what was declared.
+        await txn.execAsync(`
+          CREATE TABLE IF NOT EXISTS status_local (
+            event_id    TEXT PRIMARY KEY NOT NULL,
+            status      TEXT NOT NULL,
+            recorded_at TEXT NOT NULL,
+            lat         REAL,
+            lon         REAL
+          );
+
+          -- Every read is "the newest one", and occasionally "today's".
+          CREATE INDEX IF NOT EXISTS status_local_time_idx
+            ON status_local (recorded_at);
         `);
       }
       await txn.execAsync(`PRAGMA user_version = ${SCHEMA_VERSION}`);
@@ -392,6 +426,67 @@ export class SqliteOutbox implements OutboxStore {
       batteryPct: r.battery_pct ?? undefined,
       motionState: r.motion_state ?? undefined,
     }));
+  }
+
+  /**
+   * Records a status declaration locally.
+   *
+   * INSERT OR IGNORE on the same id the server deduplicates on, so a re-record
+   * is a no-op for the same reason a resend is.
+   */
+  async recordStatusLocal(event: LocalStatus): Promise<void> {
+    this.assertOpen();
+    await this.db.runAsync(
+      `INSERT OR IGNORE INTO status_local (event_id, status, recorded_at, lat, lon)
+       VALUES (?, ?, ?, ?, ?)`,
+      [event.eventId, event.status, event.recordedAt, event.lat ?? null, event.lon ?? null],
+    );
+  }
+
+  /**
+   * The newest declaration, or null on a device that has never declared one.
+   *
+   * Ordered by `recorded_at`, never by insertion order. The distinction is the
+   * whole reason this is an event log: a queue that drains hours late delivers
+   * declarations out of order relative to when they were written, and ordering
+   * by arrival would let a stale transition win by landing second.
+   */
+  async currentStatusLocal(): Promise<LocalStatus | null> {
+    this.assertOpen();
+    const row = await this.db.getFirstAsync<{
+      event_id: string;
+      status: string;
+      recorded_at: string;
+      lat: number | null;
+      lon: number | null;
+    }>(
+      `SELECT event_id, status, recorded_at, lat, lon
+         FROM status_local
+        ORDER BY recorded_at DESC, event_id DESC
+        LIMIT 1`,
+    );
+    if (!row) return null;
+    return {
+      eventId: row.event_id,
+      status: row.status,
+      recordedAt: row.recorded_at,
+      lat: row.lat ?? undefined,
+      lon: row.lon ?? undefined,
+    };
+  }
+
+  /**
+   * How many status declarations are still waiting to be sent.
+   *
+   * Counted from the outbox rather than tracked separately, so it cannot drift:
+   * a row is in the queue exactly until the server confirms it.
+   */
+  async pendingStatusCount(): Promise<number> {
+    this.assertOpen();
+    const row = await this.db.getFirstAsync<{ n: number }>(
+      `SELECT count(*) AS n FROM outbox WHERE kind = 'status_event'`,
+    );
+    return row?.n ?? 0;
   }
 
   /**

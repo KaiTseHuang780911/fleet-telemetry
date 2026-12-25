@@ -57,7 +57,7 @@ func TestFleetLatestReturnsTheNewestPositionNotAnArbitraryOne(t *testing.T) {
 	newest := reportAt(t, s, ctx, v, base.Add(30*time.Minute), 49.3, -123.3)
 	reportAt(t, s, ctx, v, base.Add(10*time.Minute), 49.2, -123.2)
 
-	fleet, err := s.LatestPerVehicle(ctx)
+	fleet, err := s.LatestPerVehicle(ctx, testGates())
 	if err != nil {
 		t.Fatalf("latest per vehicle: %v", err)
 	}
@@ -87,7 +87,7 @@ func TestFleetLatestIncludesAVehicleThatHasNeverReported(t *testing.T) {
 
 	vehicleNamed(t, s, ctx, "device-silent")
 
-	fleet, err := s.LatestPerVehicle(ctx)
+	fleet, err := s.LatestPerVehicle(ctx, testGates())
 	if err != nil {
 		t.Fatalf("latest per vehicle: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestFleetLatestOrdersMostRecentlyActiveFirstAndSilentLast(t *testing.T) {
 	reportAt(t, s, ctx, stale, now.Add(-6*time.Hour), 49.1, -123.1)
 	reportAt(t, s, ctx, fresh, now.Add(-2*time.Minute), 49.2, -123.2)
 
-	fleet, err := s.LatestPerVehicle(ctx)
+	fleet, err := s.LatestPerVehicle(ctx, testGates())
 	if err != nil {
 		t.Fatalf("latest per vehicle: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestFleetLatestDoesNotAttributeOneVehiclesPositionToAnother(t *testing.T) {
 	wantA := reportAt(t, s, ctx, a, now.Add(-20*time.Minute), 49.1, -123.1)
 	wantB := reportAt(t, s, ctx, b, now.Add(-1*time.Minute), 50.5, -120.5)
 
-	fleet, err := s.LatestPerVehicle(ctx)
+	fleet, err := s.LatestPerVehicle(ctx, testGates())
 	if err != nil {
 		t.Fatalf("latest per vehicle: %v", err)
 	}
@@ -180,7 +180,7 @@ func TestFleetLatestOnAnEmptyFleetIsAnEmptySliceNotNil(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 
-	fleet, err := s.LatestPerVehicle(ctx)
+	fleet, err := s.LatestPerVehicle(ctx, testGates())
 	if err != nil {
 		t.Fatalf("latest per vehicle: %v", err)
 	}
@@ -191,5 +191,158 @@ func TestFleetLatestOnAnEmptyFleetIsAnEmptySliceNotNil(t *testing.T) {
 	}
 	if len(fleet) != 0 {
 		t.Fatalf("got %d vehicles, want 0", len(fleet))
+	}
+}
+
+// The worker-status half of the board, slice 7c. A dispatcher looking at a
+// silent vehicle needs to know whether the worker declared that silence, and
+// these are the cases that would make the board answer wrongly.
+
+func TestFleetLatestLeavesWorkerStatusNilWhenNoneWasDeclared(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	v := vehicleNamed(t, s, ctx, "device-a")
+	reportAt(t, s, ctx, v, time.Now().UTC().Add(-time.Hour), 49.1, -123.1)
+
+	fleet, err := s.LatestPerVehicle(ctx, testGates())
+	if err != nil {
+		t.Fatalf("latest per vehicle: %v", err)
+	}
+	if len(fleet) != 1 {
+		t.Fatalf("got %d vehicles, want 1", len(fleet))
+	}
+	// Every vehicle registered before phase 7 is in this state, so it is the
+	// common case rather than the edge one. Nil, not the empty string: the
+	// dashboard distinguishes "has not declared" from any declared value, and
+	// "" would be a fifth status nothing handles.
+	if fleet[0].WorkerStatus != nil {
+		t.Errorf("worker_status = %q, want nil for a vehicle that never declared one", *fleet[0].WorkerStatus)
+	}
+	if fleet[0].WorkerStatusAt != nil {
+		t.Errorf("worker_status_at = %v, want nil", *fleet[0].WorkerStatusAt)
+	}
+}
+
+func TestFleetLatestReportsTheNewestDeclaredStatus(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	v := vehicleNamed(t, s, ctx, "device-a")
+	base := time.Now().UTC().Add(-4 * time.Hour).Truncate(time.Millisecond)
+
+	// A whole shift, declared in order.
+	if _, err := s.InsertWorkerStatusEvents(ctx, []WorkerStatusEvent{
+		statusEvent(v, StatusWorking, base, base),
+		statusEvent(v, StatusOnBreak, base.Add(2*time.Hour), base.Add(2*time.Hour)),
+		statusEvent(v, StatusOffShift, base.Add(3*time.Hour), base.Add(3*time.Hour)),
+	}); err != nil {
+		t.Fatalf("insert status events: %v", err)
+	}
+
+	fleet, err := s.LatestPerVehicle(ctx, testGates())
+	if err != nil {
+		t.Fatalf("latest per vehicle: %v", err)
+	}
+	if len(fleet) != 1 {
+		t.Fatalf("got %d vehicles, want 1", len(fleet))
+	}
+	got := fleet[0]
+	if got.WorkerStatus == nil {
+		t.Fatal("worker_status is nil after three declarations")
+	}
+	if *got.WorkerStatus != StatusOffShift {
+		t.Errorf("worker_status = %q, want %q", *got.WorkerStatus, StatusOffShift)
+	}
+	if got.WorkerStatusAt == nil {
+		t.Fatal("worker_status_at is nil alongside a non-nil status")
+	}
+	if !got.WorkerStatusAt.Equal(base.Add(3 * time.Hour)) {
+		t.Errorf("worker_status_at = %v, want %v", *got.WorkerStatusAt, base.Add(3*time.Hour))
+	}
+	// The vehicle has never sent a position, and the status must not have
+	// quietly turned the LEFT join on positions into something that hides it.
+	if got.Latest != nil {
+		t.Error("latest is set for a vehicle that only ever declared a status")
+	}
+}
+
+func TestFleetLatestOrdersWorkerStatusByRecordedAtNotReceivedAt(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	v := vehicleNamed(t, s, ctx, "device-a")
+	base := time.Now().UTC().Add(-8 * time.Hour).Truncate(time.Millisecond)
+
+	// The outbox drained out of order. The worker went on break at base and off
+	// shift an hour later, but the on-break event sat in SQLite and arrived
+	// last. Arrival order therefore says on_break is newest; the worker says
+	// off_shift is. The worker is right.
+	//
+	// The two orderings have to disagree here or the test proves nothing — an
+	// earlier draft had received_at ranking them the same way as recorded_at,
+	// so it would have passed against either column.
+	onBreak := statusEvent(v, StatusOnBreak, base, base.Add(7*time.Hour))
+	offShift := statusEvent(v, StatusOffShift, base.Add(time.Hour), base.Add(2*time.Hour))
+	if _, err := s.InsertWorkerStatusEvents(ctx, []WorkerStatusEvent{onBreak, offShift}); err != nil {
+		t.Fatalf("insert status events: %v", err)
+	}
+
+	fleet, err := s.LatestPerVehicle(ctx, testGates())
+	if err != nil {
+		t.Fatalf("latest per vehicle: %v", err)
+	}
+	if len(fleet) != 1 {
+		t.Fatalf("got %d vehicles, want 1", len(fleet))
+	}
+	// This is the same rule WorkerStatusFor holds, and it has to be the same
+	// one: the board and the vehicle's own status endpoint disagreeing about a
+	// late drain is worse than either being wrong alone.
+	got := fleet[0].WorkerStatus
+	if got == nil {
+		t.Fatalf("worker_status is nil, want %q", StatusOffShift)
+	}
+	if *got != StatusOffShift {
+		t.Errorf("worker_status = %q, want %q — ordered by received_at instead of recorded_at?", *got, StatusOffShift)
+	}
+}
+
+func TestFleetLatestDoesNotAttributeOneWorkersStatusToAnother(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	a := vehicleNamed(t, s, ctx, "device-a")
+	// Registered and silent, which is the row that must stay clean.
+	vehicleNamed(t, s, ctx, "device-b")
+	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
+
+	if _, err := s.InsertWorkerStatusEvents(ctx, []WorkerStatusEvent{
+		statusEvent(a, StatusPrivacy, at, at),
+	}); err != nil {
+		t.Fatalf("insert status events: %v", err)
+	}
+
+	fleet, err := s.LatestPerVehicle(ctx, testGates())
+	if err != nil {
+		t.Fatalf("latest per vehicle: %v", err)
+	}
+
+	byExternal := make(map[string]FleetVehicle, len(fleet))
+	for _, fv := range fleet {
+		byExternal[fv.ExternalID] = fv
+	}
+
+	// The lateral correlates on v.id. If that ever breaks, privacy mode leaks
+	// across the fleet — one worker's declaration greying out somebody else's
+	// row is the worst possible failure of a screen built to answer "who is
+	// actually working".
+	declared := byExternal["device-a"].WorkerStatus
+	if declared == nil {
+		t.Errorf("device-a worker_status is nil, want %q", StatusPrivacy)
+	} else if *declared != StatusPrivacy {
+		t.Errorf("device-a worker_status = %q, want %q", *declared, StatusPrivacy)
+	}
+	if got := byExternal["device-b"].WorkerStatus; got != nil {
+		t.Errorf("device-b worker_status = %q, want nil — it declared nothing", *got)
 	}
 }
