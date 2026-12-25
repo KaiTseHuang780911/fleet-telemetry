@@ -254,10 +254,10 @@ and it is already computed, which is what makes it tempting. §5 is why not.
   judges by what has *arrived*, so eight hours without coverage reads as eight
   hours without movement. The close is withdrawn once the outbox drains; see the
   2026-12-23 amendment. Until then the board shows them as off shift, needs review.
-- **The phone does not learn of a close.** The privacy consequence above assumes it
-  does "on reconnect", and nothing implements that. A worker who forgot to end
-  Monday still sees `working` on Tuesday, has no Start work button to press, and
-  Tuesday is never declared. `sweep` must not be scheduled until this is settled.
+- **The phone learns of a close from its next upload**, per ADR-016. Until that
+  shipped, a worker who forgot to end Monday still saw `working` on Tuesday and
+  had no Start work button to press. `sweep` must not be scheduled against phones
+  that predate it.
 - **8 hours is a guess, like the six thresholds before it.** It is far above a
   lunch break and far below the 207.9 h silence that motivated it; the honest
   claim is the right order of magnitude, not a tuned value.
