@@ -201,6 +201,32 @@ func (r RefutedClose) ReopenEvent() WorkerStatusEvent {
 // but the false close is in the middle of their history, and a timesheet reads
 // history.
 func (s *Store) RefutedCloses(ctx context.Context, g MovementGates, after time.Duration) ([]RefutedClose, error) {
+	return s.refutedCloses(ctx, g, after, nil)
+}
+
+// CloseIsRefuted reports whether the server's close of this vehicle at closedAt
+// is already contradicted, and so about to be withdrawn by the next sweep.
+//
+// The same query as the sweep's, so the two cannot disagree about it.
+func (s *Store) CloseIsRefuted(
+	ctx context.Context, vehicleID uuid.UUID, closedAt time.Time, g MovementGates, after time.Duration,
+) (bool, error) {
+	refuted, err := s.refutedCloses(ctx, g, after, &vehicleID)
+	if err != nil {
+		return false, err
+	}
+	for _, r := range refuted {
+		if r.ClosedAt.Equal(closedAt) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// refutedCloses is both reads above. A nil vehicle means every vehicle.
+func (s *Store) refutedCloses(
+	ctx context.Context, g MovementGates, after time.Duration, vehicle *uuid.UUID,
+) ([]RefutedClose, error) {
 	// LEAST ignores NULLs in Postgres, so it is "whichever came first" even when
 	// only one of the two exists. pgx encodes a time.Duration as an interval.
 	rows, err := s.pool.Query(ctx, `
@@ -228,6 +254,7 @@ func (s *Store) RefutedCloses(ctx context.Context, g MovementGates, after time.D
 		  ) w ON true
 		 WHERE c.source = $5
 		   AND c.status = $6
+		   AND ($8::uuid IS NULL OR c.vehicle_id = $8)
 		   AND (m.recorded_at IS NOT NULL OR w.recorded_at IS NOT NULL)
 		   AND NOT EXISTS (
 		        SELECT 1
@@ -239,7 +266,7 @@ func (s *Store) RefutedCloses(ctx context.Context, g MovementGates, after time.D
 		   )
 		 ORDER BY c.vehicle_id, c.recorded_at
 	`, g.StillSpeedMps, g.MaxAccuracyM, after,
-		SourceWorker, SourceServer, StatusOffShift, StatusWorking)
+		SourceWorker, SourceServer, StatusOffShift, StatusWorking, vehicle)
 	if err != nil {
 		return nil, fmt.Errorf("list refuted closes: %w", err)
 	}

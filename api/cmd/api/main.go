@@ -177,6 +177,13 @@ func movementGates() store.MovementGates {
 	}
 }
 
+// abandonAfter is the backstop's horizon. One function, because the sweep and
+// the server must agree on it: the server uses it to tell whether a close is
+// about to be withdrawn.
+func abandonAfter() time.Duration {
+	return envDuration("ABANDON_AFTER_MS", store.DefaultAbandonAfter)
+}
+
 // runSweep closes working periods nobody ended, and exits — ADR-014 §6.
 //
 // A subcommand only, with no in-process loop beside it, and that is a different
@@ -202,7 +209,7 @@ func runSweep(logger *slog.Logger) error {
 	}
 	defer st.Close()
 
-	after := envDuration("ABANDON_AFTER_MS", store.DefaultAbandonAfter)
+	after := abandonAfter()
 	sweeper := derive.NewSweeper(st, movementGates(), after, logger)
 
 	sum, err := sweeper.Run(ctx, time.Now().UTC())
@@ -295,7 +302,8 @@ func run(logger *slog.Logger) error {
 	srv := &http.Server{
 		Addr: addr,
 		Handler: api.NewServer(st, writer, logger, api.WithDatabaseName(dbName),
-			api.WithMovementGates(movementGates())).Routes(),
+			api.WithMovementGates(movementGates()),
+			api.WithAbandonAfter(abandonAfter())).Routes(),
 		// Without these, a slow or hostile client can hold a connection open
 		// indefinitely. net/http has no default timeouts, which is the single
 		// most common way a Go service falls over in production.

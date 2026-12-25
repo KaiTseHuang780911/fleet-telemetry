@@ -40,6 +40,7 @@ type Store interface {
 	InsertWorkerStatusEvents(ctx context.Context, events []store.WorkerStatusEvent) (int, error)
 	RecordDeviceSyncState(ctx context.Context, vehicleID uuid.UUID, depth int, at time.Time) error
 	WorkerStatusFor(ctx context.Context, vehicleID uuid.UUID) (store.WorkerStatusSnapshot, error)
+	CloseIsRefuted(ctx context.Context, vehicleID uuid.UUID, closedAt time.Time, g store.MovementGates, after time.Duration) (bool, error)
 	SummariseReconciliation(ctx context.Context, from, to time.Time) (store.ReconciliationSummary, error)
 	DetailReconciliation(ctx context.Context, from, to time.Time, limit int) (store.ReconciliationDetail, error)
 	LatestPerVehicle(ctx context.Context, g store.MovementGates) ([]store.FleetVehicle, error)
@@ -63,6 +64,10 @@ type Server struct {
 	// new constant here, and ADR-012 is the record of what a second set costs.
 	// WithMovementGates is how main.go passes derivation's own values in.
 	movement store.MovementGates
+
+	// abandonAfter is the backstop's horizon, needed to tell whether a close is
+	// already disproved. It must be the sweep's own value.
+	abandonAfter time.Duration
 }
 
 // Option customises a Server at construction.
@@ -90,6 +95,11 @@ func WithMovementGates(g store.MovementGates) Option {
 	return func(s *Server) { s.movement = g }
 }
 
+// WithAbandonAfter sets the backstop horizon. Omitted, it is the sweep's default.
+func WithAbandonAfter(d time.Duration) Option {
+	return func(s *Server) { s.abandonAfter = d }
+}
+
 func NewServer(s Store, w Enqueuer, logger *slog.Logger, opts ...Option) *Server {
 	srv := &Server{
 		store:  s,
@@ -105,6 +115,7 @@ func NewServer(s Store, w Enqueuer, logger *slog.Logger, opts ...Option) *Server
 			MaxAccuracyM:  derive.DefaultConfig().MaxAccuracyM,
 			Horizon:       store.DefaultMovementHorizon,
 		},
+		abandonAfter: store.DefaultAbandonAfter,
 	}
 	for _, opt := range opts {
 		opt(srv)

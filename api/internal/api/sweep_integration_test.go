@@ -75,6 +75,11 @@ func TestSweepCorrectsItselfWhenTheOutboxDrains(t *testing.T) {
 		drive(start.Add(time.Duration(h) * time.Hour))
 	}
 
+	// Disproved but not withdrawn yet. A reply sent now must not mention it.
+	if refuted, err := st.CloseIsRefuted(ctx, v, start.Add(time.Hour), gates, store.DefaultAbandonAfter); err != nil || !refuted {
+		t.Errorf("close refuted = %v (%v), want true", refuted, err)
+	}
+
 	sweep(start.Add(10*time.Hour + time.Minute))
 	if got := status(); got.Status != store.StatusWorking {
 		t.Fatalf("after the outbox drained: %s, want working", got.Status)
@@ -84,5 +89,51 @@ func TestSweepCorrectsItselfWhenTheOutboxDrains(t *testing.T) {
 	sweep(start.Add(18 * time.Hour))
 	if got := status(); got.Status != store.StatusOffShift || !got.RecordedAt.Equal(start.Add(9*time.Hour)) {
 		t.Errorf("finally: %s at %v, want off_shift at %v", got.Status, got.RecordedAt, start.Add(9*time.Hour))
+	}
+}
+
+// Monday's forgotten shift, end to end: the sweep closes it, Tuesday's first
+// upload says so, and pressing Start work settles it.
+func TestAPhoneIsToldItsForgottenShiftWasClosed(t *testing.T) {
+	ctx := context.Background()
+	st := pipelineStore(t)
+	h := newHarness(t, st)
+	const device = "device-forgot"
+
+	v, err := st.VehicleIDForDevice(ctx, device)
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	declare := func(status string, at time.Time) {
+		t.Helper()
+		if _, err := st.InsertWorkerStatusEvents(ctx, []store.WorkerStatusEvent{{
+			ID: uuid.New(), VehicleID: v, Status: status, RecordedAt: at, ReceivedAt: at,
+		}}); err != nil {
+			t.Fatalf("declare %s: %v", status, err)
+		}
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	monday := now.Add(-24 * time.Hour)
+	declare(store.StatusWorking, monday)
+
+	if _, resp := h.post(t, device, 1); resp.ServerStatus != nil {
+		t.Fatalf("told %+v before anything was closed", *resp.ServerStatus)
+	}
+
+	gates := store.MovementGates{StillSpeedMps: 1, MaxAccuracyM: 50, Horizon: store.DefaultMovementHorizon}
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if _, err := derive.NewSweeper(st, gates, store.DefaultAbandonAfter, quiet).Run(ctx, now); err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+
+	_, resp := h.post(t, device, 1)
+	if resp.ServerStatus == nil || resp.ServerStatus.Status != store.StatusOffShift ||
+		!resp.ServerStatus.RecordedAt.Equal(monday) {
+		t.Fatalf("told %+v, want off_shift at %v", resp.ServerStatus, monday)
+	}
+
+	declare(store.StatusWorking, now)
+	if _, resp := h.post(t, device, 1); resp.ServerStatus != nil {
+		t.Errorf("told %+v after the worker started again, want nothing", *resp.ServerStatus)
 	}
 }

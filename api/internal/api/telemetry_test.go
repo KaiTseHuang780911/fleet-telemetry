@@ -45,6 +45,9 @@ type fakeStore struct {
 	snapshot store.WorkerStatusSnapshot
 	snapErr  error
 
+	refuted    bool
+	refutedErr error
+
 	// movementGates records every gate set MovementFor was handed, so a test
 	// can assert the server passes derivation's thresholds through rather than
 	// a zero value. lastMovedAt is what MovementFor answers with.
@@ -101,6 +104,12 @@ func (f *fakeStore) DetailReconciliation(context.Context, time.Time, time.Time, 
 
 func (f *fakeStore) LatestPerVehicle(context.Context, store.MovementGates) ([]store.FleetVehicle, error) {
 	return nil, nil
+}
+
+func (f *fakeStore) CloseIsRefuted(
+	context.Context, uuid.UUID, time.Time, store.MovementGates, time.Duration,
+) (bool, error) {
+	return f.refuted, f.refutedErr
 }
 
 func (f *fakeStore) MovementFor(_ context.Context, id uuid.UUID, g store.MovementGates) (store.Movement, error) {

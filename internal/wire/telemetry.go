@@ -100,8 +100,8 @@ type Batch struct {
 	// stores it as one. See ADR-014.
 	StatusEvents []WorkerStatusEvent `json:"status_events,omitempty"`
 
-	// QueueDepth is how many items the device still held when it sent this
-	// batch, this batch excluded.
+	// QueueDepth is how many items the device held when it sent this batch, this
+	// batch included.
 	//
 	// A pointer, so "an older app that does not report it" stays
 	// distinguishable from "a drained queue". Collapsing those would make every
@@ -268,6 +268,19 @@ type IngestResponse struct {
 	Rejected       []Rejection `json:"rejected,omitempty"`
 	RejectedStops  []Rejection `json:"rejected_stops,omitempty"`
 	RejectedStatus []Rejection `json:"rejected_status,omitempty"`
+
+	// ServerStatus is present only when the vehicle's newest status was written
+	// by the server rather than the worker, which is how a phone learns that its
+	// forgotten shift was closed. See ADR-016.
+	ServerStatus *ServerStatus `json:"server_status,omitempty"`
+}
+
+// ServerStatus is a status event the server authored, as told to the device.
+type ServerStatus struct {
+	// EventID is stable across replies, so hearing it again is a no-op.
+	EventID    uuid.UUID `json:"event_id"`
+	Status     string    `json:"status"`
+	RecordedAt time.Time `json:"recorded_at"`
 }
 
 // Validate reports why a reading is unacceptable, or nil if it is fine.

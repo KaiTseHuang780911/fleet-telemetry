@@ -210,11 +210,19 @@ func TestResponseJSONKeys(t *testing.T) {
 				Rejected:       []wire.Rejection{{ID: uuid.New().String(), Reason: "stale"}},
 				RejectedStops:  []wire.Rejection{{ID: uuid.New().String(), Reason: "stale"}},
 				RejectedStatus: []wire.Rejection{{ID: uuid.New().String(), Reason: "stale"}},
+				ServerStatus:   &wire.ServerStatus{EventID: uuid.New(), Status: wire.StatusOffShift},
 			},
 			want: []string{
 				"accepted", "accepted_status", "accepted_stops",
-				"rejected", "rejected_status", "rejected_stops",
+				"rejected", "rejected_status", "rejected_stops", "server_status",
 			},
+		},
+		{
+			// Read by mobile/src/api/transport.ts, which ignores the whole
+			// object if any of these is missing.
+			name:  "ServerStatus (inside IngestResponse)",
+			value: wire.ServerStatus{},
+			want:  []string{"event_id", "recorded_at", "status"},
 		},
 		{
 			// Every pointer here is deliberately without omitempty, so the key
@@ -323,10 +331,10 @@ func TestOptionalKeysVanishWhenEmpty(t *testing.T) {
 			optional: nil,
 		},
 		{
-			name:     "IngestResponse drops every rejection list when nothing was rejected",
+			name:     "IngestResponse drops the rejection lists and server_status when there are none",
 			value:    wire.IngestResponse{},
 			want:     []string{"accepted", "accepted_status", "accepted_stops"},
-			optional: []string{"rejected", "rejected_status", "rejected_stops"},
+			optional: []string{"rejected", "rejected_status", "rejected_stops", "server_status"},
 		},
 		{
 			// The point of the whole endpoint's shape. A vehicle that exists

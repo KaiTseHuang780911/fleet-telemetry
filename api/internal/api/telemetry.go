@@ -26,6 +26,11 @@ const maxBodyBytes = 4 << 20 // 4 MiB
 // the overload that caused the 503.
 const retryAfterSeconds = "2"
 
+// maxLiveAge separates a live upload from one that is catching up. Stationary
+// fixes arrive about 52 s apart and the outbox drains every 30 s, so a reading
+// this much older than its own batch was held back.
+const maxLiveAge = 5 * time.Minute
+
 func (s *Server) handleTelemetry(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
@@ -133,7 +138,56 @@ func (s *Server) handleTelemetry(w http.ResponseWriter, r *http.Request) {
 		Rejected:       rejected,
 		RejectedStops:  rejectedStops,
 		RejectedStatus: rejectedStatus,
+		ServerStatus:   s.serverStatusFor(ctx, batch, vehicleID),
 	})
+}
+
+// serverStatusFor is what the device should hear about its own status, or nil
+// when there is nothing it does not already know — ADR-016.
+//
+// Only a status the server wrote is news to the phone. Errors are logged and
+// answered with nil: the batch is already accepted, and failing it here would
+// make the device resend data the server has.
+func (s *Server) serverStatusFor(ctx context.Context, batch wire.Batch, vehicleID uuid.UUID) *wire.ServerStatus {
+	if isBacklog(batch) {
+		return nil
+	}
+
+	snap, err := s.store.WorkerStatusFor(ctx, vehicleID)
+	if err != nil {
+		s.logger.Warn("read status for reply", "device_id", batch.DeviceID, "err", err)
+		return nil
+	}
+	c := snap.Current
+	if c == nil || c.Source != store.SourceServer {
+		return nil
+	}
+
+	if c.Status == store.StatusOffShift {
+		refuted, err := s.store.CloseIsRefuted(ctx, vehicleID, c.RecordedAt, s.movement, s.abandonAfter)
+		if err != nil {
+			s.logger.Warn("check close for reply", "device_id", batch.DeviceID, "err", err)
+			return nil
+		}
+		if refuted {
+			return nil
+		}
+	}
+	return &wire.ServerStatus{EventID: c.ID, Status: c.Status, RecordedAt: c.RecordedAt}
+}
+
+// isBacklog reports whether the device is catching up after being offline.
+//
+// Positions are written after the reply, so the evidence that disproves a close
+// can be inside the batch being answered. The next live upload can answer
+// safely. Both times are the device's own clock, so a wrong clock cancels out.
+func isBacklog(batch wire.Batch) bool {
+	for _, r := range batch.Readings {
+		if batch.SentAt.Sub(r.RecordedAt) > maxLiveAge {
+			return true
+		}
+	}
+	return false
 }
 
 // storeStatusEvents validates and writes the worker status transitions in a
