@@ -40,7 +40,8 @@ needs to know before the next shift. Android fixes sound per channel, so there
 are two channels.
 
 **A failed alert never costs a reading.** It runs after the queue's bookkeeping
-and its errors are logged and swallowed. The status screen still says the same
+and its errors are logged and swallowed. A call that hangs is abandoned after 5
+seconds, because uploads wait behind it. The status screen still says the same
 thing.
 
 **Permission is asked with the location permission.** Only Android 13 and later
@@ -60,12 +61,21 @@ withdrawn overnight. Silent and immediate needs neither.
 ## Consequences
 
 - `expo-notifications` brings Google's messaging library into the APK. It is not
-  configured: there is no `google-services.json`, so no push token exists.
+  configured: there is no `google-services.json`, so no push token exists. The
+  library also adds about fifteen launcher-badge permissions that are not used.
+  Android grants them without asking.
 - If the process dies between storing the event and raising the alert, the alert
   is lost. The screen still explains. The opposite order would repeat the alert.
 - A worker who turns notifications off only has the screen.
 - 21:00 and 07:00 are guesses, and wrong for a night shift, whose alert would be
   silent in the middle of their working day.
+- A worker who presses a button in the instant the alert is being raised can see
+  it appear just after. A tap removes it.
+- A phone on Android 13 or later that granted location to an older version is not
+  asked for alerts until Grant is pressed again, on the diagnostics tab. That tab
+  is also the only place location is granted, which a real release has to change.
+- The small icon is the launcher icon, which Android draws as a plain shape. The
+  tracking notification already looks like that. A proper icon needs a prebuild.
 - Not in effect until an APK ships.
 
 **Revisit when:** jobs (phase 9) need alerts of their own, or night shifts exist.

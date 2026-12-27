@@ -80,8 +80,10 @@ export class InMemoryOutbox implements OutboxStore {
   /** Public so tests can read it back. */
   readonly serverStatuses = new Map<string, ServerStatus>();
 
-  async recordServerStatus(status: ServerStatus): Promise<void> {
-    if (!this.serverStatuses.has(status.eventId)) this.serverStatuses.set(status.eventId, status);
+  async recordServerStatus(status: ServerStatus): Promise<boolean> {
+    if (this.serverStatuses.has(status.eventId)) return false;
+    this.serverStatuses.set(status.eventId, status);
+    return true;
   }
 
   /** Test helper. Not part of OutboxStore. */

@@ -42,6 +42,8 @@ export interface StatusDeps {
    * and a button that waits on a satellite reads as broken.
    */
   lastKnownPosition?(): { lat: number; lon: number } | null;
+  /** Takes down the "your shift was ended for you" alert. Best effort. */
+  clearAlert?(): Promise<void>;
   now?(): Date;
 }
 
@@ -146,6 +148,11 @@ export async function declare(deps: StatusDeps, from: WorkerStatus | null, to: W
     recordedAt: item.recordedAt,
     lat: position?.lat,
     lon: position?.lon,
+  });
+
+  // Not awaited: a stuck notification call must not delay privacy mode.
+  void deps.clearAlert?.().catch((err: unknown) => {
+    console.warn('[status] clear alert:', err instanceof Error ? err.message : String(err));
   });
 
   if (tracksLocation(to)) {

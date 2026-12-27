@@ -24,7 +24,12 @@ export interface SyncDeps {
   now?: () => number;
   random?: () => number;
   onEvent?: (event: SyncEvent) => void;
+  /** Called once for each new status from the server, after it is stored. */
+  onServerStatus?: () => Promise<void>;
 }
+
+/** How long a drain waits for {@link SyncDeps.onServerStatus}. A guess. */
+export const ANNOUNCE_TIMEOUT_MS = 5_000;
 
 export type SyncEvent =
   | { type: 'drained'; result: DrainResult }
@@ -39,6 +44,7 @@ export class SyncEngine {
   private readonly now: () => number;
   private readonly random: () => number;
   private readonly onEvent: (event: SyncEvent) => void;
+  private readonly onServerStatus: () => Promise<void>;
 
   constructor(
     private readonly store: OutboxStore,
@@ -50,6 +56,7 @@ export class SyncEngine {
     this.now = deps.now ?? Date.now;
     this.random = deps.random ?? Math.random;
     this.onEvent = deps.onEvent ?? (() => {});
+    this.onServerStatus = deps.onServerStatus ?? (async () => {});
   }
 
   /**
@@ -166,7 +173,8 @@ export class SyncEngine {
     // its own engine and is usually the one that hears it. After the queue's
     // own bookkeeping, so a failure to store it cannot cost a delivery.
     if (outcome.kind === 'accepted' && outcome.serverStatus) {
-      await this.store.recordServerStatus(outcome.serverStatus);
+      const isNew = await this.store.recordServerStatus(outcome.serverStatus);
+      if (isNew) await this.announceServerStatus();
     }
 
     const result: DrainResult = {
@@ -181,6 +189,27 @@ export class SyncEngine {
     };
     this.onEvent({ type: 'drained', result });
     return result;
+  }
+
+  /**
+   * Awaited, because the background task closes its database after the drain.
+   * Bounded, because a hook that never settles would block every later upload.
+   */
+  private async announceServerStatus(): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      // race also handles a hook that rejects after the deadline.
+      await Promise.race([
+        this.onServerStatus(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('timed out')), ANNOUNCE_TIMEOUT_MS);
+        }),
+      ]);
+    } catch (err) {
+      console.warn('[sync] server status hook:', err instanceof Error ? err.message : String(err));
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private scheduleNextAttempt(kind: string, retryAfterMs: number | null): void {

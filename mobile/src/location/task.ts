@@ -16,6 +16,8 @@ import * as TaskManager from 'expo-task-manager';
 import * as Battery from 'expo-battery';
 import type { LocationObject } from 'expo-location';
 
+import { shiftAlerts } from '../alerts/notify';
+import { updateShiftAlert } from '../alerts/shift-ended';
 import { HttpTransport } from '../api/transport';
 import { API_BASE_URL, DEVICE_ID_SETTING } from '../config';
 import { SqliteOutbox } from '../queue/sqlite';
@@ -138,6 +140,8 @@ export async function recordLocations(locations: LocationObject[]): Promise<void
       }),
     );
 
+    // A const, because TypeScript forgets inside a closure that `store` is set.
+    const statusLog = store;
     const engine = new SyncEngine(
       store,
       new HttpTransport({
@@ -150,6 +154,10 @@ export async function recordLocations(locations: LocationObject[]): Promise<void
       }),
       deviceId,
       DEFAULT_SYNC_CONFIG,
+      {
+        onServerStatus: () =>
+          updateShiftAlert(() => statusLog.currentStatusLocal(), shiftAlerts, new Date()),
+      },
     );
 
     await engine.enqueue(items);

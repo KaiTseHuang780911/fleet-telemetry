@@ -456,15 +456,16 @@ export class SqliteOutbox implements OutboxStore {
    * Keeps a status the server wrote, beside the worker's own.
    *
    * INSERT OR IGNORE, because every upload reply repeats it until the worker
-   * declares something newer.
+   * declares something newer. True only when the row was new.
    */
-  async recordServerStatus(status: ServerStatus): Promise<void> {
+  async recordServerStatus(status: ServerStatus): Promise<boolean> {
     this.assertOpen();
-    await this.db.runAsync(
+    const result = await this.db.runAsync(
       `INSERT OR IGNORE INTO status_local (event_id, status, recorded_at, source)
        VALUES (?, ?, ?, 'server')`,
       [status.eventId, status.status, status.recordedAt],
     );
+    return result.changes > 0;
   }
 
   /**

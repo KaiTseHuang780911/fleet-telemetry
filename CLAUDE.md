@@ -136,7 +136,7 @@ goal is work verification.
 | 3 | hardening — lint, E2E, Sentry | partial |
 | 4 | dashboard | **done** |
 | 6 | **evidence rules** — silence closes a stop | built, PR #1 open |
-| 7 | **shifts** — on/off/break buttons, privacy mode, the 8 h backstop | 7a–7f built, PR #2 open; on the phone since 2026-12-26 |
+| 7 | **shifts** — on/off/break buttons, privacy mode, the 8 h backstop | 7a–7g built, PR #2 open; 7a–7f on the phone since 2026-12-26 |
 | 8 | **identity** — per-device token, TLS, real release keystore | |
 | 9 | **jobs** — `jobs` + `job_events`, the downstream poll, dispatcher assign | |
 | 10 | **claim vs evidence** — job reconciliation, estimate against actual | |
@@ -235,7 +235,7 @@ threshold, so a static import here would **not** trip the notice that catches Ma
 The grep is the check.
 
 The mobile app is at `/mobile`: Expo SDK 57, RN 0.86, TypeScript strict plus
-`noUncheckedIndexedAccess`. **351 unit tests across 21 files.** Slice 1 is the durable
+`noUncheckedIndexedAccess`. **402 unit tests across 23 files.** Slice 1 is the durable
 offline outbox, 2 is background location through a foreground service, 2c is on-device
 arrival detection, 2e is the route map.
 
@@ -247,7 +247,8 @@ input gates, and the +20.3 s bias that proved they must — read it before chang
 threshold on either side; **013** why a stop is evidence of presence rather than an
 absence of departure; **014** worker status, privacy mode and the backstop — read its
 *Amendments* too, they correct the body; **016** how the server answers the device in the
-upload reply; **019** why simulated data lives in its own database.
+upload reply; **019** why simulated data lives in its own database; **020** the alert when the
+server ends a shift.
 
 **Web notes (`/web`), read before touching it:**
 - **URLs in `src/` must stay relative** (`/api/v1/...`). The Vite proxy in
@@ -344,12 +345,16 @@ ADR-014 governs it.
   never decides hours on missing evidence, it shows the gap and a person confirms. If data
   arriving late shows movement or a button press inside those 8 h, the next sweep appends a
   `working` with `source = 'server'` at the same instant, which withdraws the close. **Nothing
-  schedules the sweep, and it should not be scheduled until 7f is on the phone.**
+  schedules the sweep, and it should not be scheduled until 7g is on the phone.**
 - **7f, the phone hears about it.** The reply to `POST /v1/telemetry` carries `server_status`
   when the newest status was written by the server (ADR-016). The phone keeps it in its own
   event log with `source = 'server'`, so the screen reads Off shift, says why, and offers
   Start work. The server says nothing to a phone catching up on a backlog, or about a close
   already disproved.
+- **7g, the phone says so out loud.** A local notification through `expo-notifications`, raised
+  once per close and silent from 21:00 to 07:00, because the sweep normally acts at 01:00
+  (ADR-020). `alerts/notify.ts` is the only file that imports the library. New JS over Metro on
+  an older APK crashes at that import, background task included: rebuild first.
 
 Not built, though ADR-014 describes them: the timesheet (§7), the alert on a large
 `received_at - recorded_at` (§8; the lag is served, nothing watches it), and any alert on
@@ -560,9 +565,13 @@ previous detector produced. Caught on 2026-12-12 only because the 60-day pass re
 `from=` in the log against the oldest position before believing a re-derivation was full.**
 
 **Known gaps, deliberately not hidden:**
-- **A worker only learns their shift was closed by opening the app.** 7f puts it on the status
-  screen and nothing buzzes. Someone who forgot to end Monday and never looks on Tuesday still
-  works an undeclared day. The permanent tracking notification is the obvious place to say it.
+- **The shift-ended alert has not been seen on a phone.** 7g is unit-tested and its path through
+  the library was read, not run.
+- **Sampling tiers probably never change in the background.** Found by reading 2026-12-26, not
+  yet confirmed in logcat. `applySamplingTier` restarts updates with `foregroundService` set,
+  and `expo-location` refuses that unless the app is open. The error is logged and swallowed,
+  and the new tier is saved first, so it is not retried. If confirmed, the 5.56 to 3.06 %/h in
+  ADR-008 stands as a measurement and its explanation does not.
 - **An offline worker reads as off shift until the sweep after they reconnect.** Fixed
   2026-12-23 in the sense that the close is now withdrawn, not in the sense that it never
   happens: from the server, no coverage and an abandoned shift look the same.

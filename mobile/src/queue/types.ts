@@ -74,8 +74,11 @@ export interface OutboxStore {
   quarantine(ids: string[], reason: string): Promise<void>;
   count(): Promise<number>;
   deadCount(): Promise<number>;
-  /** Keep a status the server wrote. Must be a no-op for one already held. */
-  recordServerStatus(status: ServerStatus): Promise<void>;
+  /**
+   * Keep a status the server wrote. Must be a no-op for one already held.
+   * True only when it was new.
+   */
+  recordServerStatus(status: ServerStatus): Promise<boolean>;
   /** Enforce the size cap by dropping the oldest. Returns how many were dropped. */
   trimToCap(cap: number): Promise<number>;
 }

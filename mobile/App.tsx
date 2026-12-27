@@ -26,6 +26,8 @@ import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { v7 as uuidv7 } from 'uuid';
 
+import { requestAlertPermission, shiftAlerts } from './src/alerts/notify';
+import { updateShiftAlert } from './src/alerts/shift-ended';
 import { HttpTransport } from './src/api/transport';
 import {
   describeGrant,
@@ -168,6 +170,8 @@ export default function App() {
               note(`quarantined ${event.count}: ${event.reason}`);
             }
           },
+          onServerStatus: () =>
+            updateShiftAlert(() => store.currentStatusLocal(), shiftAlerts, new Date()),
         });
 
         if (cancelled) return;
@@ -395,6 +399,11 @@ export default function App() {
       const state = await requestLocationPermissions();
       setPermission(state);
       note(`location permission: ${describeGrant(state)}`);
+      try {
+        await requestAlertPermission();
+      } catch (err) {
+        note(`alert permission: ${err instanceof Error ? err.message : String(err)}`);
+      }
     } finally {
       setBusy(false);
     }
@@ -532,6 +541,7 @@ export default function App() {
       flush: flushOutbox,
       startTracking,
       stopTracking,
+      clearAlert: () => shiftAlerts.clear(),
       // The last background fix, not a fresh one. Asking for a new fix here
       // would make the button wait on GPS, and a declaration must never do
       // that — see the note on StatusDeps.lastKnownPosition.
