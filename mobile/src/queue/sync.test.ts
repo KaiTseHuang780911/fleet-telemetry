@@ -734,5 +734,64 @@ describe('a status the server wrote', () => {
       expect(await store.count()).toBe(0);
       expect(events).toEqual([{ type: 'drained', result }]);
     });
+
+    describe('for five seconds at most', () => {
+      beforeEach(() => jest.useFakeTimers());
+      afterEach(() => jest.useRealTimers());
+
+      /** Queues one reading whose reply carries a status not heard before. */
+      async function queueNews({ engine, transport }: ReturnType<typeof makeEngine>) {
+        const item = makeItem();
+        transport.queue({
+          kind: 'accepted',
+          acceptedIds: [item.id],
+          rejectedIds: [],
+          serverStatus: closed,
+        });
+        await engine.enqueue([item]);
+      }
+
+      // A drain that never resolves is worse than a lost alert: the engine
+      // would answer "already draining" until the app was killed.
+      it('so an announcement that never finishes cannot stop later uploads', async () => {
+        const hook = jest.fn(() => new Promise<void>(() => undefined));
+        const made = makeEngine({}, { onServerStatus: hook });
+        const { engine, store, transport } = made;
+        await queueNews(made);
+
+        // Not awaited, so a drain that hangs fails here and not as a timeout.
+        const finished = jest.fn();
+        void engine.drain().then(finished);
+        await jest.advanceTimersByTimeAsync(4_999);
+        expect(hook).toHaveBeenCalledTimes(1);
+        expect(finished).not.toHaveBeenCalled();
+
+        await jest.advanceTimersByTimeAsync(1);
+        expect(finished).toHaveBeenCalledWith({
+          sent: 1,
+          accepted: 1,
+          rejected: 0,
+          quarantined: 0,
+          dropped: 0,
+          remaining: 0,
+          retryAfterMs: null,
+          error: null,
+        });
+
+        await engine.enqueue([makeItem()]);
+        expect((await engine.drain()).error).toBeNull();
+        expect(transport.sent).toHaveLength(2);
+        expect(await store.count()).toBe(0);
+      });
+
+      it('and leaves no timer behind when it finishes promptly', async () => {
+        const made = makeEngine({}, { onServerStatus: async () => undefined });
+        await queueNews(made);
+
+        await made.engine.drain();
+
+        expect(jest.getTimerCount()).toBe(0);
+      });
+    });
   });
 });
