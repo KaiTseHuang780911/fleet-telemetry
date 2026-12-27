@@ -66,8 +66,8 @@ withdraws its own mistakes, and people make claims.
 ## Consequences
 
 - The Tuesday phone says "Off shift", explains why, and offers Start work.
-- **Only a worker who opens the app sees it.** Nothing buzzes. The permanent
-  tracking notification could carry the message, and is the obvious next step.
+- **Only a worker who opens the app sees it.** Closed by ADR-020, which also records
+  why the permanent tracking notification could not carry the message.
 - **A phone in privacy mode hears nothing**, because it uploads nothing. That is
   harmless: privacy is only reachable once the shift has ended.
 - Every upload now costs one more indexed read, about one per device per 30 s.
