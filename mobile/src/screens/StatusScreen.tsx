@@ -9,7 +9,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Easing, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { LocalStatus } from '../queue/sqlite';
 import { declare, type StatusDeps } from '../status/service';
@@ -348,13 +348,31 @@ function toneStyle(tone: StatusTone) {
   }
 }
 
+// Named font families, never a bare `fontWeight`: Android synthesises the bold
+// and clips the end of the label, so "Start work" was drawn as "Start". See the
+// longer note beside the same constants in App.tsx.
+const bold = Platform.select({
+  android: { fontFamily: 'sans-serif-medium', fontWeight: 'normal' as const },
+  default: { fontWeight: '600' as const },
+});
+const heavy = Platform.select({
+  android: { fontFamily: 'sans-serif-black', fontWeight: 'normal' as const },
+  default: { fontWeight: '700' as const },
+});
+
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#0d1117', paddingHorizontal: 20, paddingTop: 24 },
+  screen: {
+    flex: 1,
+    backgroundColor: '#0d1117',
+    paddingHorizontal: 20,
+    paddingTop: 24,
+    paddingBottom: 24,
+  },
 
   hero: { marginBottom: 20 },
   word: {
     fontSize: 40,
-    fontWeight: '700',
+    ...heavy,
     // Display type at this size needs the tracking pulled in; the floor is
     // -0.04em and this sits inside it.
     letterSpacing: -1,
@@ -413,7 +431,7 @@ const styles = StyleSheet.create({
   buttonQuiet: { backgroundColor: '#21262d', borderWidth: 1, borderColor: '#30363d' },
   buttonPressed: { opacity: 0.85 },
   buttonDisabled: { opacity: 0.5 },
-  buttonText: { color: '#e6edf3', fontSize: 17, fontWeight: '600' },
+  buttonText: { color: '#e6edf3', fontSize: 17, ...bold },
 
   holdFill: { position: 'absolute', left: 0, top: 0, bottom: 0, backgroundColor: '#30363d' },
 

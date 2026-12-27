@@ -136,7 +136,7 @@ goal is work verification.
 | 3 | hardening — lint, E2E, Sentry | partial |
 | 4 | dashboard | **done** |
 | 6 | **evidence rules** — silence closes a stop | built, PR #1 open |
-| 7 | **shifts** — on/off/break buttons, privacy mode, the 8 h backstop | 7a–7f built, PR #2 open; not on the phone |
+| 7 | **shifts** — on/off/break buttons, privacy mode, the 8 h backstop | 7a–7f built, PR #2 open; on the phone since 2026-12-26 |
 | 8 | **identity** — per-device token, TLS, real release keystore | |
 | 9 | **jobs** — `jobs` + `job_events`, the downstream poll, dispatcher assign | |
 | 10 | **claim vs evidence** — job reconciliation, estimate against actual | |
@@ -355,8 +355,12 @@ Not built, though ADR-014 describes them: the timesheet (§7), the alert on a la
 `received_at - recorded_at` (§8; the lag is served, nothing watches it), and any alert on
 contradictory axes (§1).
 
-**None of the device half is in effect.** The installed APK is from 2026-12-12 and predates
-7b, so `fleet` holds zero status events. `fleet` itself is migrated to version 3.
+**The device half reached the phone on 2026-12-26**, installed over the 2026-12-12 APK with
+the device id and queue intact. Nobody has pressed a status button yet, so `fleet` still holds
+zero status events. Tracking stays off after that upgrade until the worker presses Start work.
+Seeing it on the phone caught what no test could: 7b's screen used a bare `fontWeight`, which
+this device clips, so "Start work" was drawn as "Start". Use the `bold` and `heavy` constants
+(the note is in `App.tsx`) for any new text.
 
 **Merging PR #2 and PR #3 together needs one fix.** Git merges them without a conflict, but
 `Fleet.test.tsx` from #3 builds a `FleetVehicle` without the four fields phase 7 added, so
