@@ -29,6 +29,10 @@ pressed a button later than the close, that press wins and there is nothing to
 say. If the server withdraws the close (ADR-014, 2026-12-23), the alert is
 removed. It is also removed as soon as the worker declares anything.
 
+**It is shown with the app open too.** The library drops a notification that
+arrives in the foreground unless the app says otherwise, and this one is raised
+only once, so a worker looking at the route map would never get it.
+
 **It is silent from 21:00 to 07:00, phone time.** This is the normal case, not an
 edge case: the sweep acts 8 hours after the last movement, so a shift forgotten
 at 17:00 is closed at 01:00. Nothing is lost by waiting, because the worker only

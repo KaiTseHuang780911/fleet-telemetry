@@ -108,6 +108,20 @@ describe('the local status log', () => {
     expect(await store.currentStatusLocal()).toMatchObject({ status: 'working', source: 'server' });
   });
 
+  // The answer decides whether the phone raises an alert, and every upload reply
+  // repeats the same event.
+  it('says whether a status from the server is new', async () => {
+    const store = await open(new DatabaseSync(':memory:'));
+    const close = { eventId: 's1', status: 'off_shift', recordedAt: START };
+
+    expect(await store.recordServerStatus(close)).toBe(true);
+    expect(await store.recordServerStatus(close)).toBe(false);
+
+    const withdrawal = { eventId: 's2', status: 'working', recordedAt: START };
+    expect(await store.recordServerStatus(withdrawal)).toBe(true);
+    expect(await store.recordServerStatus(close)).toBe(false);
+  });
+
   it('does not let an old close override a button pressed since', async () => {
     const store = await open(new DatabaseSync(':memory:'));
     await store.recordStatusLocal({ ...working, eventId: 'b1', status: 'on_break' });

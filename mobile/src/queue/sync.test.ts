@@ -61,7 +61,11 @@ function makeItem(overrides: Partial<OutboxItem> = {}): OutboxItem {
 
 function makeEngine(
   cfg: Partial<SyncConfig> = {},
-  opts: { transport?: FakeTransport; events?: SyncEvent[] } = {},
+  opts: {
+    transport?: FakeTransport;
+    events?: SyncEvent[];
+    onServerStatus?: () => Promise<void>;
+  } = {},
 ) {
   const store = new InMemoryOutbox();
   const transport = opts.transport ?? new FakeTransport();
@@ -77,6 +81,7 @@ function makeEngine(
       now: () => clock,
       random: () => 0.5,
       onEvent: (e) => events.push(e),
+      onServerStatus: opts.onServerStatus,
     },
   );
 
@@ -593,5 +598,141 @@ describe('a status the server wrote', () => {
     await engine.enqueue([makeItem()]);
     await engine.drain();
     expect(store.serverStatuses.size).toBe(0);
+  });
+
+  describe('is announced', () => {
+    const withdrawn = { eventId: 'server-2', status: 'working', recordedAt: closed.recordedAt };
+
+    /** An engine that notes what was already stored each time it announces. */
+    function announcing() {
+      const heard: { stored: string[]; queued: number }[] = [];
+      const made = makeEngine(
+        {},
+        {
+          onServerStatus: async () => {
+            heard.push({
+              stored: [...made.store.serverStatuses.keys()],
+              queued: await made.store.count(),
+            });
+          },
+        },
+      );
+      /** Uploads one reading, answered with this status. */
+      const upload = async (serverStatus?: typeof closed) => {
+        const item = makeItem();
+        made.transport.queue({
+          kind: 'accepted',
+          acceptedIds: [item.id],
+          rejectedIds: [],
+          serverStatus,
+        });
+        await made.engine.enqueue([item]);
+        await made.engine.drain();
+      };
+      return { ...made, heard, upload };
+    }
+
+    // The announcement reads the status back, so it has to be there already.
+    it('after it is stored and the queue is settled', async () => {
+      const { heard, upload } = announcing();
+      await upload(closed);
+      expect(heard).toEqual([{ stored: ['server-1'], queued: 0 }]);
+    });
+
+    // Every reply repeats the status. Announcing each would buzz every 30 s.
+    it('once, however many replies repeat it', async () => {
+      const { heard, upload } = announcing();
+      await upload(closed);
+      await upload(closed);
+      await upload(closed);
+      expect(heard).toHaveLength(1);
+    });
+
+    // This is what takes the alert down again.
+    it('again when the server withdraws the close', async () => {
+      const { heard, upload } = announcing();
+      await upload(closed);
+      await upload(withdrawn);
+      expect(heard).toHaveLength(2);
+    });
+
+    it('never when the reply says nothing', async () => {
+      const { heard, upload } = announcing();
+      await upload();
+      expect(heard).toEqual([]);
+    });
+
+    const failures: SendOutcome[] = [
+      { kind: 'unavailable', reason: 'offline' },
+      { kind: 'shed', retryAfterMs: 1000 },
+      { kind: 'rejected', reason: 'HTTP 400' },
+    ];
+    it.each(failures)('never when the send is $kind', async (outcome) => {
+      const { engine, transport, heard } = announcing();
+      transport.queue(outcome);
+      await engine.enqueue([makeItem()]);
+      await engine.drain();
+      expect(heard).toEqual([]);
+    });
+
+    // The background task closes the database and may be frozen as soon as the
+    // drain resolves, so an announcement still running would be lost.
+    it('before the drain resolves', async () => {
+      const order: string[] = [];
+      const { engine, transport } = makeEngine(
+        {},
+        {
+          onServerStatus: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            order.push('announced');
+          },
+        },
+      );
+      const item = makeItem();
+      transport.queue({
+        kind: 'accepted',
+        acceptedIds: [item.id],
+        rejectedIds: [],
+        serverStatus: closed,
+      });
+      await engine.enqueue([item]);
+
+      await engine.drain();
+      order.push('drained');
+
+      expect(order).toEqual(['announced', 'drained']);
+    });
+
+    // A failed alert never costs a reading (ADR-020).
+    it('without a failure touching the delivery', async () => {
+      const hook = jest.fn().mockRejectedValue(new Error('notifications unavailable'));
+      const { engine, store, transport, events } = makeEngine({}, { onServerStatus: hook });
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const item = makeItem();
+      transport.queue({
+        kind: 'accepted',
+        acceptedIds: [item.id],
+        rejectedIds: [],
+        serverStatus: closed,
+      });
+      await engine.enqueue([item]);
+
+      const result = await engine.drain();
+      warn.mockRestore();
+
+      expect(hook).toHaveBeenCalledTimes(1);
+      expect(result).toEqual({
+        sent: 1,
+        accepted: 1,
+        rejected: 0,
+        quarantined: 0,
+        dropped: 0,
+        remaining: 0,
+        retryAfterMs: null,
+        error: null,
+      });
+      expect(await store.count()).toBe(0);
+      expect(events).toEqual([{ type: 'drained', result }]);
+    });
   });
 });

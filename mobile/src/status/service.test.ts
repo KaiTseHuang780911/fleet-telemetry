@@ -284,13 +284,13 @@ describe('declare, flushing before the radio goes quiet', () => {
 
       const pending = declare(r.deps, 'off_shift', 'privacy');
 
-      // Let the two awaits before the race settle, then prove the race really
-      // is still open — tracking has not moved.
-      await Promise.resolve();
-      await Promise.resolve();
+      // One millisecond short of the deadline, the race is still open and
+      // tracking has not moved. The async variant lets pending promises settle
+      // first, so this does not depend on how many awaits come before the race.
+      await jest.advanceTimersByTimeAsync(4_999);
       expect(r.calls).toEqual(['enqueue', 'recordLocal']);
 
-      jest.advanceTimersByTime(5_000);
+      await jest.advanceTimersByTimeAsync(1);
 
       await expect(pending).resolves.toEqual({ ok: true, status: 'privacy' });
       expect(r.calls).toEqual(['enqueue', 'recordLocal', 'stopTracking']);
@@ -316,5 +316,76 @@ describe('declare, flushing before the radio goes quiet', () => {
     // because the default living in the service rather than at each call site
     // is what keeps it one number.
     expect(FLUSH_TIMEOUT_MS).toBe(5_000);
+  });
+});
+
+/**
+ * Taking down the "your shift was ended for you" alert, slice 7g. Any button
+ * press answers it, so any declaration removes it. See ADR-020.
+ */
+describe('declare, clearing the shift alert', () => {
+  it.each([
+    { from: 'off_shift' as const, to: 'working' as const },
+    { from: 'working' as const, to: 'on_break' as const },
+    { from: 'working' as const, to: 'off_shift' as const },
+    { from: 'off_shift' as const, to: 'privacy' as const },
+  ])('clears it after recording $from to $to', async ({ from, to }) => {
+    const r = recorder({
+      clearAlert: async () => {
+        r.calls.push('clearAlert');
+      },
+    });
+
+    expect(await declare(r.deps, from, to)).toEqual({ ok: true, status: to });
+
+    // Recorded first: until then the server's close is still the current
+    // status, and the alert is still true. Its place after that is left open.
+    expect(r.calls.filter((c) => c === 'clearAlert')).toHaveLength(1);
+    expect(r.calls.indexOf('clearAlert')).toBeGreaterThan(r.calls.indexOf('recordLocal'));
+  });
+
+  it('leaves it up when the transition is refused', async () => {
+    const clearAlert = jest.fn().mockResolvedValue(undefined);
+    const r = recorder({ clearAlert });
+
+    const result = await declare(r.deps, 'working', 'privacy');
+
+    expect(result.ok).toBe(false);
+    expect(clearAlert).not.toHaveBeenCalled();
+  });
+
+  // Privacy delayed is privacy denied. The limit is the one the flush already
+  // has: whatever is stuck, GPS stops within five seconds of the button.
+  it('still goes into privacy mode when clearing it never finishes', async () => {
+    jest.useFakeTimers();
+    try {
+      const clearAlert = jest.fn(() => new Promise<void>(() => undefined));
+      const r = recorder({ clearAlert });
+
+      // Not awaited, so a declare that hangs fails here and not as a timeout.
+      const finished = jest.fn();
+      void declare(r.deps, 'off_shift', 'privacy').then(finished);
+      await jest.advanceTimersByTimeAsync(FLUSH_TIMEOUT_MS);
+
+      expect(clearAlert).toHaveBeenCalledTimes(1);
+      expect(r.calls).toEqual(['enqueue', 'recordLocal', 'stopTracking']);
+      expect(finished).toHaveBeenCalledWith({ ok: true, status: 'privacy' });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('starts tracking even when clearing it fails', async () => {
+    const clearAlert = jest.fn().mockRejectedValue(new Error('notifications unavailable'));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const r = recorder({ clearAlert });
+
+    const result = await declare(r.deps, 'off_shift', 'working');
+    warn.mockRestore();
+
+    // An alert that will not go away must not leave a worker untracked.
+    expect(clearAlert).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ ok: true, status: 'working' });
+    expect(r.calls).toEqual(['enqueue', 'recordLocal', 'startTracking']);
   });
 });
