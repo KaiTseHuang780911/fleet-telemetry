@@ -249,3 +249,132 @@ describe('HttpTransport', () => {
     ]);
   });
 });
+
+/**
+ * Status events and queue depth, added by slice 7b.
+ *
+ * Kept in their own block because they test a different property than the rest
+ * of the file: not how a response is interpreted, but what the request says
+ * about the device itself.
+ */
+describe('HttpTransport, worker status and queue depth', () => {
+  function statusEvent(id: string, status = 'working'): OutboxItem {
+    return {
+      id,
+      kind: 'status_event',
+      recordedAt: '2026-12-21T08:04:00.000Z',
+      // A status event's row id and wire id are the same value — it is reported
+      // once, unlike a stop. See makeStatusItem.
+      payload: { event_id: id, status, recorded_at: '2026-12-21T08:04:00.000Z' },
+      attempts: 0,
+      lastError: null,
+      createdAt: '2026-12-21T08:04:00.000Z',
+    };
+  }
+
+  function capture() {
+    const calls: { init: RequestInit }[] = [];
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      calls.push({ init });
+      return jsonResponse(202, { accepted: 0, accepted_stops: 0, accepted_status: 1 });
+    }) as unknown as typeof fetch;
+    return { calls, fetchImpl };
+  }
+
+  it('posts status events in their own array', async () => {
+    const { calls, fetchImpl } = capture();
+    const transport = new HttpTransport({ baseUrl: 'http://api.test', fetchImpl });
+
+    await transport.send('device-1', [statusEvent('s1'), item('p1')]);
+
+    const body = JSON.parse(at(calls, 0, 'calls').init.body as string);
+    expect(body.status_events).toHaveLength(1);
+    expect(body.status_events[0].status).toBe('working');
+    // Not mixed into readings: the server validates and stores them separately.
+    expect(body.readings).toHaveLength(1);
+  });
+
+  it('reports queue depth when the caller supplies it', async () => {
+    const { calls, fetchImpl } = capture();
+    const transport = new HttpTransport({ baseUrl: 'http://api.test', fetchImpl });
+
+    await transport.send('device-1', [statusEvent('s1')], 417);
+
+    const body = JSON.parse(at(calls, 0, 'calls').init.body as string);
+    expect(body.queue_depth).toBe(417);
+  });
+
+  it('reports a depth of zero as zero, not as absent', async () => {
+    const { calls, fetchImpl } = capture();
+    const transport = new HttpTransport({ baseUrl: 'http://api.test', fetchImpl });
+
+    await transport.send('device-1', [statusEvent('s1')], 0);
+
+    const body = JSON.parse(at(calls, 0, 'calls').init.body as string);
+    // An empty queue is a real, useful measurement — it is the only state in
+    // which a timesheet can be trusted as complete. Dropping it would make a
+    // drained device indistinguishable from one that never reported.
+    expect(body.queue_depth).toBe(0);
+  });
+
+  it('omits queue depth entirely when the caller does not know it', async () => {
+    const { calls, fetchImpl } = capture();
+    const transport = new HttpTransport({ baseUrl: 'http://api.test', fetchImpl });
+
+    await transport.send('device-1', [statusEvent('s1')]);
+
+    const body = JSON.parse(at(calls, 0, 'calls').init.body as string);
+    // Absent, so the server stores NULL. "Not reported" must stay
+    // distinguishable from "empty".
+    expect('queue_depth' in body).toBe(false);
+  });
+
+  it('matches a rejected status event back to its outbox row', async () => {
+    const fetchImpl = (async () =>
+      jsonResponse(202, {
+        accepted: 0,
+        accepted_stops: 0,
+        accepted_status: 0,
+        rejected_status: [{ id: 's2', reason: 'unknown status' }],
+      })) as unknown as typeof fetch;
+
+    const transport = new HttpTransport({ baseUrl: 'http://api.test', fetchImpl });
+    const outcome = await transport.send('device-1', [statusEvent('s1'), statusEvent('s2', 'nope')]);
+
+    expect(outcome.kind).toBe('accepted');
+    if (outcome.kind !== 'accepted') throw new Error('expected accepted');
+    expect(outcome.rejectedIds).toEqual(['s2']);
+    expect(outcome.acceptedIds).toEqual(['s1']);
+  });
+});
+
+describe('server_status in the reply', () => {
+  async function told(server_status: unknown) {
+    const fetchImpl = (async () =>
+      jsonResponse(202, { accepted: 1, accepted_stops: 0, accepted_status: 0, server_status })) as unknown as typeof fetch;
+    const transport = new HttpTransport({ baseUrl: 'http://api.test', fetchImpl });
+    const outcome = await transport.send('d', [item('a')]);
+    if (outcome.kind !== 'accepted') throw new Error(`unexpected outcome ${outcome.kind}`);
+    // Whatever the field holds, the delivery itself stands.
+    expect(outcome.acceptedIds).toEqual(['a']);
+    return outcome.serverStatus;
+  }
+
+  it('is read, with the timestamp in the local format', async () => {
+    // Go drops trailing zeros. Compared as text, "…:00Z" would sort after
+    // "…:00.500Z" and the wrong event would be the newest.
+    expect(
+      await told({ event_id: 'e1', status: 'off_shift', recorded_at: '2026-12-21T17:02:00Z' }),
+    ).toEqual({ eventId: 'e1', status: 'off_shift', recordedAt: '2026-12-21T17:02:00.000Z' });
+  });
+
+  it.each([
+    ['absent', undefined],
+    ['null', null],
+    ['a status this app does not know', { event_id: 'e', status: 'on_leave', recorded_at: '2026-12-21T17:02:00Z' }],
+    ['an unreadable time', { event_id: 'e', status: 'off_shift', recorded_at: 'yesterday' }],
+    ['a missing id', { status: 'off_shift', recorded_at: '2026-12-21T17:02:00Z' }],
+  ])('is ignored when it is %s', async (_name, value) => {
+    expect(await told(value)).toBeUndefined();
+  });
+});

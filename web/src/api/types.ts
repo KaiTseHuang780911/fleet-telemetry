@@ -62,6 +62,48 @@ export interface Vehicle {
 export interface FleetVehicle extends Vehicle {
   /** Null for a registered device that has not sent a fix yet. */
   latest: Position | null;
+  /**
+   * The worker's newest declared status, and when they declared it.
+   *
+   * Both null for a device that has never declared one, which is every vehicle
+   * registered before phase 7. `null`, not `?` — the Go fields carry no
+   * omitempty, so the keys are always present, and `api/internal/api/
+   * contract_test.go` fails if that ever changes.
+   *
+   * Typed as the enum rather than `string` to match CurrentWorkerStatus below,
+   * which made the same call. The database's CHECK constraint is what makes it
+   * true; if a fifth status is ever added, both of these have to change.
+   */
+  worker_status: WorkerStatusValue | null;
+  worker_status_at: Timestamp | null;
+  /**
+   * Who authored that status — ADR-014 §6.
+   *
+   * `'worker'` is a button press. `'server'` is a close the backstop inferred
+   * after a declared-working vehicle stopped producing evidence, and it changes
+   * what the status *means*: an off_shift the worker declared is a fact about
+   * their day, an off_shift the server wrote says only that it stopped seeing
+   * them, at an instant it chose. The server also writes `working`, to withdraw
+   * a close that late data proved wrong. Null exactly when `worker_status` is
+   * null.
+   */
+  worker_status_source: StatusSource | null;
+  /**
+   * The newest fix inside the server's movement horizon that exceeded the
+   * still-speed gate — ADR-014 §5's moving status.
+   *
+   * Null means "has not moved inside the horizon", which deliberately covers
+   * both "never moved" and "not moved lately"; the horizon is served on
+   * `/v1/vehicles/{id}/status` as `movement_horizon_s`. Compare it against
+   * `latest.recorded_at` to decide whether the vehicle is moving *now*: equal
+   * means the newest fix is itself a moving one.
+   *
+   * This is the server's answer, not the device's. `Position.motion_state` is
+   * the device's and ADR-014 §5 forbids anything depending on it — its
+   * thresholds are 0.5 and 2.5 m/s against the server's 1.0, so the two
+   * disagree by construction.
+   */
+  last_moved_at: Timestamp | null;
 }
 
 /** A single reading. Every optional field here is a sensor that may be absent. */
@@ -168,6 +210,70 @@ export interface ReconciliationDetail {
   client_only: StopEvent[];
   derived_only: StopEvent[];
   truncated: boolean;
+}
+
+/**
+ * What a worker says they are doing.
+ *
+ * 'privacy' is a status rather than a parallel flag because a worker in privacy
+ * mode is not working, and a boolean alongside the others would admit
+ * "working AND private", which is not a thing. The cost is that "is this worker
+ * off shift" has to ask for both 'off_shift' and 'privacy'. See ADR-014.
+ */
+export type WorkerStatusValue = 'working' | 'on_break' | 'off_shift' | 'privacy';
+
+/**
+ * Who authored a status event — ADR-014 §6.
+ *
+ * Not the `'client' | 'derived'` pair `EventSource` uses for stops. The
+ * parallel is real, but a status event is not derived from anything: it is
+ * declared by a person or inferred by a sweep, and calling the second 'derived'
+ * would invite reading an inference as evidence.
+ */
+export type StatusSource = 'worker' | 'server';
+
+/** The newest status a worker declared. */
+export interface CurrentWorkerStatus {
+  status: WorkerStatusValue;
+  /** The worker's own device clock when they pressed the button. */
+  recorded_at: Timestamp;
+  /** Ours, when it reached the server. */
+  received_at: Timestamp;
+  /**
+   * received_at - recorded_at: how long this claim took to arrive.
+   *
+   * Large for two very different reasons -- a device offline for six hours, and
+   * a device whose clock is six hours slow -- and a single event cannot tell
+   * them apart. Shown because the shape across many events can.
+   */
+  lag_seconds: number;
+  /** null when the device had no fix when the button was pressed. */
+  lat: number | null;
+  lon: number | null;
+}
+
+/**
+ * GET /v1/vehicles/{id}/status
+ *
+ * Note that `current` is `| null`, not optional. The server sends the key with
+ * a null value for a vehicle that exists and has never declared a status --
+ * which is every vehicle recorded before phase 7 -- so a client can tell
+ * "never declared" from "this server predates the field". A 404 means there is
+ * no such vehicle, which is a different answer again.
+ */
+export interface WorkerStatusResponse {
+  vehicle_id: UUID;
+  current: CurrentWorkerStatus | null;
+  /**
+   * How many items the device still held when it last sent a batch, and when
+   * that was true. Both null for a device that has never reported it.
+   *
+   * Read them together or not at all: a depth of 0 from this morning does not
+   * mean the queue is empty now. A timesheet read from an offline-first system
+   * is provisional, and this is what makes that legible rather than hidden.
+   */
+  queue_depth: number | null;
+  queue_depth_at: Timestamp | null;
 }
 
 /** The body of any 4xx or 5xx from this API. */

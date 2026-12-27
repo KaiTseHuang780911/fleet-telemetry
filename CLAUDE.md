@@ -22,10 +22,12 @@ Roughly a small mixture of Jobber (create a job, assign it, track its status) an
 (continuous telemetry, trip history, route replay) — Jobber's verbs over Samsara's
 evidence.
 
-**Built today: the telemetry half only.** An Android app reports position and stop events;
-a Go service ingests them and derives trips and stops; a React dashboard reads them back
-and shows how far the device's detector and the server's disagree. There are no jobs, no
-shifts and no workers in the schema yet. The phase plan below is the order they arrive in.
+**Built today: the telemetry half, plus worker status.** An Android app reports position and
+stop events; a Go service ingests them and derives trips and stops; a React dashboard reads
+them back and shows how far the device's detector and the server's disagree. Since phase 7 a
+worker can also declare a status (`working`, `on_break`, `off_shift`, `privacy`) — the first
+thing in the schema a person *says*. There are no jobs and no timesheet yet, and no separate
+worker entity: one device is one worker. The phase plan below is the order the rest arrives.
 
 This is a portfolio project built to demonstrate production practices, not a toy. Prefer
 the boring, explainable choice over the clever one — every decision here has to survive
@@ -133,8 +135,8 @@ goal is work verification.
 | 2 | mobile — outbox, background location, arrival detection, maps | **2f deferred** |
 | 3 | hardening — lint, E2E, Sentry | partial |
 | 4 | dashboard | **done** |
-| 6 | **evidence rules** — silence closes a stop, stationarity closes a shift | next |
-| 7 | **shifts** — on/off/break buttons, privacy mode, the 8 h backstop | |
+| 6 | **evidence rules** — silence closes a stop | built, PR #1 open |
+| 7 | **shifts** — on/off/break buttons, privacy mode, the 8 h backstop | 7a–7g built, PR #2 open; 7a–7f on the phone since 2026-12-26 |
 | 8 | **identity** — per-device token, TLS, real release keystore | |
 | 9 | **jobs** — `jobs` + `job_events`, the downstream poll, dispatcher assign | |
 | 10 | **claim vs evidence** — job reconciliation, estimate against actual | |
@@ -233,7 +235,7 @@ threshold, so a static import here would **not** trip the notice that catches Ma
 The grep is the check.
 
 The mobile app is at `/mobile`: Expo SDK 57, RN 0.86, TypeScript strict plus
-`noUncheckedIndexedAccess`. **252 unit tests across 16 files.** Slice 1 is the durable
+`noUncheckedIndexedAccess`. **402 unit tests across 23 files.** Slice 1 is the durable
 offline outbox, 2 is background location through a foreground service, 2c is on-device
 arrival detection, 2e is the route map.
 
@@ -243,7 +245,10 @@ build; **007** client-side arrival detection; **008** the battery measurements b
 **009** how the dashboard reads the system; **012** why both stop detectors share their
 input gates, and the +20.3 s bias that proved they must — read it before changing a
 threshold on either side; **013** why a stop is evidence of presence rather than an
-absence of departure; **019** why simulated data lives in its own database.
+absence of departure; **014** worker status, privacy mode and the backstop — read its
+*Amendments* too, they correct the body; **016** how the server answers the device in the
+upload reply; **019** why simulated data lives in its own database; **020** the alert when the
+server ends a shift.
 
 **Web notes (`/web`), read before touching it:**
 - **URLs in `src/` must stay relative** (`/api/v1/...`). The Vite proxy in
@@ -312,7 +317,7 @@ absence of departure; **019** why simulated data lives in its own database.
   mtime, and verify build-affecting changes in the *packaged* manifest or in bytecode
   (`javap -c`), not in the source file.
 
-**Phase 6 is in progress** on branch `phase-6-evidence-rules`. ADR-013 is written, the
+**Phase 6 is built and in review** (PR #1, `phase-6-evidence-rules`). ADR-013 is written, the
 demo-data isolation it depends on (ADR-019) is built, and the gap rule — points 1, 2, 3
 and 5 — is implemented on **both** detectors. Point 4, the abandon horizon, was **cut**
 after a second review found it could never fire; it moves to a sweep designed with
@@ -320,6 +325,51 @@ ADR-014's 8 h backstop, because closing an abandoned stop is an `UPDATE` to an o
 while derivation is a `REPLACE` of a window. The open-stops-forever gap stays open.
 2f is deferred and 3e landed 2026-12-10, so phases 1, 2 and 4 are closed. Phase 3 remains
 partial and **phase 5 is deliberately after phase 10** — the order is 6, 7, 8, 9, 10, 5, 11.
+
+**Phase 7 is built and in review** (PR #2, `phase-7-worker-status`, stacked on phase 6).
+ADR-014 governs it.
+
+- **7a, the event log.** `worker_status_events` is append-only; current status is the newest
+  by `recorded_at`, ties broken by `received_at`. `GET /v1/vehicles/{id}/status`.
+- **7b, the control on the device.** Declarations go through the SQLite outbox, so they work
+  offline. Privacy is reachable only from `off_shift`, and that rule is enforced on the
+  device only: the server stores an illegal transition rather than refusing it.
+- **7c, privacy announces itself.** `declare()` flushes the outbox for up to 5 s before it
+  stops GPS, and the fleet board shows declared silence as a hollow ring, not a fault. It
+  uses `SyncEngine.flush()`, which waits out a drain already running rather than giving up.
+- **7d, moving status.** `last_moved_at`, computed on read with derivation's own
+  `StillSpeedMps` and `MaxAccuracyM`. The board's Moving column uses it; the device's
+  `motion_state` must not be used for anything (ADR-014 §5).
+- **7e, the backstop.** `api sweep` appends an `off_shift` with `source = 'server'` when a
+  working vehicle has not moved for 8 h, and the board marks it **needs review**: the server
+  never decides hours on missing evidence, it shows the gap and a person confirms. If data
+  arriving late shows movement or a button press inside those 8 h, the next sweep appends a
+  `working` with `source = 'server'` at the same instant, which withdraws the close. **Nothing
+  schedules the sweep, and it should not be scheduled until 7g is on the phone.**
+- **7f, the phone hears about it.** The reply to `POST /v1/telemetry` carries `server_status`
+  when the newest status was written by the server (ADR-016). The phone keeps it in its own
+  event log with `source = 'server'`, so the screen reads Off shift, says why, and offers
+  Start work. The server says nothing to a phone catching up on a backlog, or about a close
+  already disproved.
+- **7g, the phone says so out loud.** A local notification through `expo-notifications`, raised
+  once per close and silent from 21:00 to 07:00, because the sweep normally acts at 01:00
+  (ADR-020). `alerts/notify.ts` is the only file that imports the library. New JS over Metro on
+  an older APK crashes at that import, background task included: rebuild first.
+
+Not built, though ADR-014 describes them: the timesheet (§7), the alert on a large
+`received_at - recorded_at` (§8; the lag is served, nothing watches it), and any alert on
+contradictory axes (§1).
+
+**The device half reached the phone on 2026-12-26**, installed over the 2026-12-12 APK with
+the device id and queue intact. Nobody has pressed a status button yet, so `fleet` still holds
+zero status events. Tracking stays off after that upgrade until the worker presses Start work.
+Seeing it on the phone caught what no test could: 7b's screen used a bare `fontWeight`, which
+this device clips, so "Start work" was drawn as "Start". Use the `bold` and `heavy` constants
+(the note is in `App.tsx`) for any new text.
+
+**Merging PR #2 and PR #3 together needs one fix.** Git merges them without a conflict, but
+`Fleet.test.tsx` from #3 builds a `FleetVehicle` without the four fields phase 7 added, so
+`tsc` will fail. Add them, and fold `Fleet.status.test.tsx` into that file.
 
 **Demo data lives in `fleet_demo` and the simulator cannot write anywhere else.**
 Decided 2026-12-11, ADR-019. `fleet` holds six weeks of real GPS and every number this
@@ -494,6 +544,11 @@ go build -o bin/api.exe ./api/cmd/api
 Start-Process bin\api.exe -WorkingDirectory E:\Claude\fleet-telemetry
 ```
 
+**Check `npm run db:migrate:status` first.** The server does not migrate on startup, so a new
+binary over an old schema starts, answers `/healthz` with 200, and fails on the first query
+that names a missing column. Caught 2026-12-22, when 7e's binary was ready and `00003` was
+still pending.
+
 `-WorkingDirectory` matters: `main.go` loads `.env` from the **current directory**, so a
 process started elsewhere silently runs on defaults — no `DERIVE_INTERVAL_MS`, no derivation
 loop, and nothing in the log to say so. Real env vars win over `.env`, which is how a one-off
@@ -510,6 +565,28 @@ previous detector produced. Caught on 2026-12-12 only because the 60-day pass re
 `from=` in the log against the oldest position before believing a re-derivation was full.**
 
 **Known gaps, deliberately not hidden:**
+- **The shift-ended alert has not been seen on a phone.** 7g is unit-tested and its path through
+  the library was read, not run.
+- **Sampling tiers probably never change in the background.** Found by reading 2026-12-26, not
+  yet confirmed in logcat. `applySamplingTier` restarts updates with `foregroundService` set,
+  and `expo-location` refuses that unless the app is open. The error is logged and swallowed,
+  and the new tier is saved first, so it is not retried. If confirmed, the 5.56 to 3.06 %/h in
+  ADR-008 stands as a measurement and its explanation does not.
+- **An offline worker reads as off shift until the sweep after they reconnect.** Fixed
+  2026-12-23 in the sense that the close is now withdrawn, not in the sense that it never
+  happens: from the server, no coverage and an abandoned shift look the same.
+- **Nobody can confirm a shift that needs review.** The board shows the mark; there is no
+  timesheet and no write endpoint for a dispatcher yet.
+- **Two web tests time out occasionally**, `Vehicle.test.tsx` "says so plainly when a vehicle
+  has never reported" and `Reconciliation.test.tsx` "renders an unclosed stop as open, at its
+  real length". Diagnosed 2026-12-23, not fixed. Each runs just after a test that starts the
+  lazy Recharts import, and evaluating Recharts blocks the thread; on a busy machine that has
+  taken 4.9 s of the 5 s limit. Nothing is wrong with either screen.
+- **A worker who stays still all shift is closed at zero hours**, marked needs review. The sensor is the
+  phone, not the vehicle, so walking outdoors usually counts as movement; the exposed case is
+  someone indoors or at a bench, where fixes are also likelier to fail the 50 m accuracy gate.
+  A stationary phone at a job site and one on a kitchen counter are indistinguishable until
+  jobs give the server a site to compare against (phases 9 and 10).
 - Detection thresholds in the derivation pass are untuned guesses — but no longer *different*
   guesses from the device's. **All five** match by construction — four since ADR-012, plus
   `StopMaxGap`/`maxGapMs` since ADR-013 — and keeping them that way is not optional: a rule

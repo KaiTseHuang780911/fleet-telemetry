@@ -24,7 +24,12 @@ export interface SyncDeps {
   now?: () => number;
   random?: () => number;
   onEvent?: (event: SyncEvent) => void;
+  /** Called once for each new status from the server, after it is stored. */
+  onServerStatus?: () => Promise<void>;
 }
+
+/** How long a drain waits for {@link SyncDeps.onServerStatus}. A guess. */
+export const ANNOUNCE_TIMEOUT_MS = 5_000;
 
 export type SyncEvent =
   | { type: 'drained'; result: DrainResult }
@@ -32,12 +37,14 @@ export type SyncEvent =
   | { type: 'quarantined'; count: number; reason: string };
 
 export class SyncEngine {
-  private draining = false;
+  /** The drain under way, or null. Holding the promise is what lets flush() wait. */
+  private inFlight: Promise<DrainResult> | null = null;
   private nextAttemptAt: number | null = null;
   private consecutiveFailures = 0;
   private readonly now: () => number;
   private readonly random: () => number;
   private readonly onEvent: (event: SyncEvent) => void;
+  private readonly onServerStatus: () => Promise<void>;
 
   constructor(
     private readonly store: OutboxStore,
@@ -49,6 +56,7 @@ export class SyncEngine {
     this.now = deps.now ?? Date.now;
     this.random = deps.random ?? Math.random;
     this.onEvent = deps.onEvent ?? (() => {});
+    this.onServerStatus = deps.onServerStatus ?? (async () => {});
   }
 
   /**
@@ -77,7 +85,7 @@ export class SyncEngine {
       queueDepth: await this.store.count(),
       nextAttemptAt: this.nextAttemptAt,
       online,
-      draining: this.draining,
+      draining: this.inFlight !== null,
     });
   }
 
@@ -90,55 +98,117 @@ export class SyncEngine {
    * come back.
    */
   async drain(): Promise<DrainResult> {
-    if (this.draining) return { ...EMPTY_DRAIN, error: 'already draining' };
-    this.draining = true;
+    if (this.inFlight) return { ...EMPTY_DRAIN, error: 'already draining' };
 
+    // Cleared in a finally so a transport that throws cannot wedge the engine
+    // into a permanently "draining" state, which would silently stop all
+    // syncing for the rest of the process's life.
+    this.inFlight = this.sendBatch().finally(() => {
+      this.inFlight = null;
+    });
+    return this.inFlight;
+  }
+
+  /**
+   * Drain until the queue is empty or a send fails, waiting out any drain that
+   * is already running.
+   *
+   * Waiting is the difference from calling drain() in a loop. A drain under way
+   * picked its batch before the caller's item was queued, so "already draining"
+   * does not mean "yours is being sent" — it means nobody has looked at yours
+   * yet. Going into privacy mode depends on that distinction.
+   *
+   * Unbounded in time; the caller owns the deadline.
+   */
+  async flush(): Promise<DrainResult> {
+    for (;;) {
+      if (this.inFlight) {
+        // Its failure belongs to whoever started it. This caller makes its own
+        // attempt next and reports that one. `continue` rather than falling
+        // through, because another waiter may have started a drain first.
+        await this.inFlight.catch(() => undefined);
+        continue;
+      }
+
+      const result = await this.drain();
+      // Without the error and sent checks, a queue that cannot shrink would
+      // loop forever.
+      if (result.error !== null || result.remaining === 0 || result.sent === 0) return result;
+    }
+  }
+
+  private async sendBatch(): Promise<DrainResult> {
+    const dropped = await this.store.trimToCap(this.cfg.maxQueueSize);
+    if (dropped > 0) this.onEvent({ type: 'dropped', count: dropped });
+
+    const batch = await this.store.peek(this.cfg.batchSize);
+    if (batch.length === 0) {
+      this.nextAttemptAt = null;
+      this.consecutiveFailures = 0;
+      return { ...EMPTY_DRAIN, dropped, remaining: await this.store.count() };
+    }
+
+    // Read before the send so the number describes the backlog the server is
+    // being told about, rather than what is left after this batch lands.
+    const queueDepth = await this.store.count();
+    const outcome = await this.transport.send(this.deviceId, batch, queueDepth);
+    const plan = planForOutcome(batch, outcome, this.cfg);
+
+    if (plan.removeIds.length) await this.store.remove(plan.removeIds);
+    if (plan.failIds.length) {
+      await this.store.recordFailure(plan.failIds, plan.error ?? 'unknown error');
+    }
+    if (plan.quarantineIds.length) {
+      await this.store.quarantine(plan.quarantineIds, plan.error ?? 'unknown error');
+      this.onEvent({
+        type: 'quarantined',
+        count: plan.quarantineIds.length,
+        reason: plan.error ?? 'unknown error',
+      });
+    }
+
+    this.scheduleNextAttempt(outcome.kind, plan.retryAfterMs);
+
+    // Here rather than in a screen, because the background task drains through
+    // its own engine and is usually the one that hears it. After the queue's
+    // own bookkeeping, so a failure to store it cannot cost a delivery.
+    if (outcome.kind === 'accepted' && outcome.serverStatus) {
+      const isNew = await this.store.recordServerStatus(outcome.serverStatus);
+      if (isNew) await this.announceServerStatus();
+    }
+
+    const result: DrainResult = {
+      sent: batch.length,
+      accepted: plan.acceptedCount,
+      rejected: plan.rejectedCount,
+      quarantined: plan.quarantineIds.length,
+      dropped,
+      remaining: await this.store.count(),
+      retryAfterMs: plan.retryAfterMs,
+      error: plan.error,
+    };
+    this.onEvent({ type: 'drained', result });
+    return result;
+  }
+
+  /**
+   * Awaited, because the background task closes its database after the drain.
+   * Bounded, because a hook that never settles would block every later upload.
+   */
+  private async announceServerStatus(): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const dropped = await this.store.trimToCap(this.cfg.maxQueueSize);
-      if (dropped > 0) this.onEvent({ type: 'dropped', count: dropped });
-
-      const batch = await this.store.peek(this.cfg.batchSize);
-      if (batch.length === 0) {
-        this.nextAttemptAt = null;
-        this.consecutiveFailures = 0;
-        return { ...EMPTY_DRAIN, dropped, remaining: await this.store.count() };
-      }
-
-      const outcome = await this.transport.send(this.deviceId, batch);
-      const plan = planForOutcome(batch, outcome, this.cfg);
-
-      if (plan.removeIds.length) await this.store.remove(plan.removeIds);
-      if (plan.failIds.length) {
-        await this.store.recordFailure(plan.failIds, plan.error ?? 'unknown error');
-      }
-      if (plan.quarantineIds.length) {
-        await this.store.quarantine(plan.quarantineIds, plan.error ?? 'unknown error');
-        this.onEvent({
-          type: 'quarantined',
-          count: plan.quarantineIds.length,
-          reason: plan.error ?? 'unknown error',
-        });
-      }
-
-      this.scheduleNextAttempt(outcome.kind, plan.retryAfterMs);
-
-      const result: DrainResult = {
-        sent: batch.length,
-        accepted: plan.acceptedCount,
-        rejected: plan.rejectedCount,
-        quarantined: plan.quarantineIds.length,
-        dropped,
-        remaining: await this.store.count(),
-        retryAfterMs: plan.retryAfterMs,
-        error: plan.error,
-      };
-      this.onEvent({ type: 'drained', result });
-      return result;
+      // race also handles a hook that rejects after the deadline.
+      await Promise.race([
+        this.onServerStatus(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('timed out')), ANNOUNCE_TIMEOUT_MS);
+        }),
+      ]);
+    } catch (err) {
+      console.warn('[sync] server status hook:', err instanceof Error ? err.message : String(err));
     } finally {
-      // In a finally block so a transport that throws cannot wedge the engine
-      // into a permanently "draining" state, which would silently stop all
-      // syncing for the rest of the process's life.
-      this.draining = false;
+      clearTimeout(timer);
     }
   }
 
@@ -172,7 +242,7 @@ export class SyncEngine {
     return {
       depth: await this.store.count(),
       dead: await this.store.deadCount(),
-      draining: this.draining,
+      draining: this.inFlight !== null,
       nextAttemptAt: this.nextAttemptAt,
       consecutiveFailures: this.consecutiveFailures,
     };

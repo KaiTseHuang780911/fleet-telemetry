@@ -133,3 +133,52 @@ function pruneUndefined<T extends Record<string, unknown>>(obj: T): T {
   }
   return out;
 }
+
+export interface StatusSample {
+  status: 'working' | 'on_break' | 'off_shift' | 'privacy';
+  /**
+   * Where the worker was when they declared it. Optional because the
+   * declaration must never wait on a GPS fix — a worker pressing "Start work"
+   * in a basement car park still needs the press to land — and because in
+   * privacy mode there is deliberately no position to attach.
+   */
+  lat?: number;
+  lon?: number;
+  /** Defaults to now. Injectable so tests are deterministic. */
+  recordedAt?: Date;
+}
+
+/**
+ * Builds one worker-status declaration.
+ *
+ * The id follows `makePositionItem`, not `makeStopItem`: a status event is
+ * reported exactly once, so one id serves as both the outbox row id and the
+ * `event_id` the server deduplicates on. There is no second report to collide
+ * with — a correction is a *new* event with its own id, which is what makes the
+ * log append-only rather than mutable.
+ *
+ * That property is load-bearing for the late-draining outbox. A device that has
+ * been offline since morning drains hours-old declarations in one batch, and
+ * those amend the past; the server orders by `recorded_at`, never by arrival,
+ * so a stale transition cannot win by landing second.
+ */
+export function makeStatusItem(sample: StatusSample): OutboxItem {
+  const id = uuidv7();
+  const recordedAt = (sample.recordedAt ?? new Date()).toISOString();
+
+  return {
+    id,
+    kind: 'status_event',
+    recordedAt,
+    payload: pruneUndefined({
+      event_id: id,
+      status: sample.status,
+      recorded_at: recordedAt,
+      lat: sample.lat,
+      lon: sample.lon,
+    }),
+    attempts: 0,
+    lastError: null,
+    createdAt: new Date().toISOString(),
+  };
+}

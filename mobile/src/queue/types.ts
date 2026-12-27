@@ -11,7 +11,7 @@
  */
 
 /** What an outbox row carries. */
-export type OutboxKind = 'position' | 'stop_event';
+export type OutboxKind = 'position' | 'stop_event' | 'status_event';
 
 export interface OutboxItem {
   /**
@@ -31,9 +31,26 @@ export interface OutboxItem {
   createdAt: string;
 }
 
+/**
+ * A status the server wrote for this worker, heard in an upload reply. See
+ * ADR-016.
+ */
+export interface ServerStatus {
+  eventId: string;
+  status: string;
+  /** ISO 8601 UTC with milliseconds, the format every local timestamp uses. */
+  recordedAt: string;
+}
+
 /** What the server said, reduced to what the queue needs to decide. */
 export type SendOutcome =
-  | { kind: 'accepted'; acceptedIds: string[]; rejectedIds: string[] }
+  | {
+      kind: 'accepted';
+      acceptedIds: string[];
+      rejectedIds: string[];
+      /** Present only when the server has something to tell this worker. */
+      serverStatus?: ServerStatus;
+    }
   /** Server is shedding load. Nothing was stored; retry after the delay. */
   | { kind: 'shed'; retryAfterMs: number }
   /**
@@ -57,13 +74,24 @@ export interface OutboxStore {
   quarantine(ids: string[], reason: string): Promise<void>;
   count(): Promise<number>;
   deadCount(): Promise<number>;
+  /**
+   * Keep a status the server wrote. Must be a no-op for one already held.
+   * True only when it was new.
+   */
+  recordServerStatus(status: ServerStatus): Promise<boolean>;
   /** Enforce the size cap by dropping the oldest. Returns how many were dropped. */
   trimToCap(cap: number): Promise<number>;
 }
 
 /** Sends a batch. The transport owns HTTP; the engine owns policy. */
 export interface Transport {
-  send(deviceId: string, items: OutboxItem[]): Promise<SendOutcome>;
+  /**
+   * `queueDepth` is how many rows the outbox holds right now, including this
+   * batch. Optional because it is telemetry about the device rather than part
+   * of delivery: a transport that cannot supply it omits the field, and the
+   * server stores NULL rather than a misleading 0.
+   */
+  send(deviceId: string, items: OutboxItem[], queueDepth?: number): Promise<SendOutcome>;
 }
 
 export interface SyncConfig {

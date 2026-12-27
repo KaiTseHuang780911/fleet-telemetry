@@ -68,7 +68,7 @@ func testStore(t *testing.T) *Store {
 
 	// Truncate before each test so ordering between tests cannot matter.
 	if _, err := shared.pool.Exec(context.Background(),
-		`TRUNCATE positions, stop_event_matches, stop_events, trips, vehicles RESTART IDENTITY CASCADE`); err != nil {
+		`TRUNCATE positions, stop_event_matches, stop_events, trips, worker_status_events, vehicles RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatalf("truncate: %v", err)
 	}
 

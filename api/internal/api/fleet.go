@@ -16,7 +16,7 @@ import (
 // caller deciding what counts as stale can compare recorded_at itself. A
 // ?stale_after= would be the server guessing at a policy the UI owns.
 func (s *Server) handleFleetLatest(w http.ResponseWriter, r *http.Request) {
-	fleet, err := s.store.LatestPerVehicle(r.Context())
+	fleet, err := s.store.LatestPerVehicle(r.Context(), s.movement)
 	if err != nil {
 		s.logger.Error("fleet latest", "err", err)
 		writeError(w, http.StatusInternalServerError, "could not read fleet")
